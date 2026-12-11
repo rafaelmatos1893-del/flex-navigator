@@ -577,7 +577,7 @@ function instr(st) {
   const m = st.maneuver, t = m.type, mod = m.modifier || '', name = st.name || st.ref || '';
   const onto = name ? ` onto ${name}` : '';
   const verb = { left: 'Turn left', right: 'Turn right', 'slight left': 'Bear left', 'slight right': 'Bear right', 'sharp left': 'Turn sharp left', 'sharp right': 'Turn sharp right', uturn: 'Make a U-turn', straight: 'Continue straight' }[mod] || 'Continue';
-  if (t === 'arrive') return 'Arrive at the stop';
+  if (t === 'arrive') return mod.includes('left') ? 'Your stop is on the left' : mod.includes('right') ? 'Your stop is on the right' : 'Your stop is ahead';
   if (t === 'depart') return `Head out${name ? ' on ' + name : ''}`;
   if (t === 'roundabout' || t === 'rotary') return `At the roundabout, take exit ${m.exit || 1}${onto}`;
   if (t === 'exit roundabout' || t === 'exit rotary') return `Exit the roundabout${onto}`;
@@ -671,9 +671,11 @@ function onPos(g) {
     const passed = nx && st.near && hav(pos, nx.loc) < hav(st.loc, nx.loc) && d > 30;
     if ((d < 30 || passed) && leg.i < leg.steps.length - 1) { leg.i++; st = leg.steps[leg.i]; }
     else {
-      if (!st.mid && d < 1700 && d > 1100) { st.mid = true; say(`In 1 mile, ${st.text}`); }
-      if (!st.far && d < 400 && d > 120) { st.far = true; say(`In ${fmtDist(d)}, ${st.text}`); }
-      if (!st.near && d <= 90) { st.near = st.far = true; say(st.text); }
+      const arr = st.st.maneuver.type === 'arrive';
+      if (!st.mid && !arr && d < 1700 && d > 1100) { st.mid = true; say(`In 1 mile, ${st.text}`); }
+      if (!st.far && d < 400 && d > 120) { st.far = true; say(arr ? `In ${fmtDist(d)}, ${st.text.toLowerCase()}` : `In ${fmtDist(d)}, ${st.text}`); }
+      if (!st.near && !arr && d <= 90) { st.near = st.far = true; say(st.text); }
+      if (arr && d <= 90) st.near = true;
     }
   }
   updateHud(pos);
