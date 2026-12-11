@@ -1,0 +1,664 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Flex Navigator</title>
+<meta name="theme-color" content="#0b1220">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE everyday tool used in a dark car at 3 AM
+   IDEA a delivery driver's route card + a night road map
+   PICTURE the route drawn on the map, numbered stops
+   COLOUR night #0b1220, ink #eef2f7, route green #34d399, deadline amber #fbbf24, stop red #f87171
+   TYPE Overpass 800 + Overpass
+   LAYOUT plan: stacked cards, max 720px; drive: full-screen map, HUD top, stop sheet bottom */
+:root{color-scheme:dark;--bg:#0b1220;--panel:#131c2e;--line:#22304a;--ink:#eef2f7;--dim:#9fb0c8;--go:#34d399;--goInk:#04261a;--amber:#fbbf24;--red:#f87171;--blue:#60a5fa}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Overpass,system-ui,sans-serif;-webkit-text-size-adjust:100%}
+button,input,textarea,select{font:inherit;color:inherit}
+.top{position:sticky;top:0;z-index:1000;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:calc(env(safe-area-inset-top,0px) + 10px) max(16px,env(safe-area-inset-right,0px)) 10px max(16px,env(safe-area-inset-left,0px));background:var(--bg);border-bottom:1px solid var(--line)}
+.top b{font-weight:800;font-size:20px;letter-spacing:-.02em}
+.top b i{font-style:normal;color:var(--go)}
+.tabs{display:flex;background:var(--panel);border-radius:999px;padding:4px}
+.tabs button{border:0;background:none;padding:8px 18px;border-radius:999px;font-weight:600;color:var(--dim);min-height:40px}
+.tabs button.on{background:var(--ink);color:var(--bg)}
+#plan{max-width:760px;margin:0 auto;padding:16px max(16px,env(safe-area-inset-left,0px)) calc(40px + env(safe-area-inset-bottom,0px))}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:18px;margin-bottom:14px}
+h2{font-size:20px;font-weight:800;margin:0 0 12px;letter-spacing:-.01em;display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+h2 small{font-weight:600;font-size:14px;color:var(--dim)}
+label.f{display:block;font-size:14px;font-weight:600;color:var(--dim);margin:12px 0 6px}
+label.f:first-child{margin-top:0}
+input[type=text],input[type=time],input[type=number],textarea{width:100%;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:11px 12px;font-size:16px}
+input:focus,textarea:focus{outline:2px solid var(--blue);outline-offset:1px}
+textarea{min-height:200px;resize:vertical;font-size:15px;line-height:1.45}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.chips button{border:1px solid var(--line);background:none;border-radius:999px;padding:6px 12px;font-size:14px;min-height:36px;color:var(--dim)}
+.chips button:active{background:var(--line)}
+.row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
+.check{display:flex;gap:10px;align-items:flex-start;margin-top:14px;font-size:15px}
+.check input{width:22px;height:22px;margin:1px 0 0;accent-color:var(--go)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:1px solid var(--line);background:var(--bg);border-radius:12px;padding:10px 16px;min-height:48px;font-weight:600;cursor:pointer;text-decoration:none;color:var(--ink)}
+.primary{background:var(--go);color:var(--goInk);border-color:var(--go);font-weight:800;font-size:18px;width:100%;margin-top:14px;min-height:56px}
+.primary:disabled{opacity:.5}
+.toolbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:10px}
+.msg{font-size:14px;color:var(--dim)}
+#status{margin:12px 0 0;font-size:15px;color:var(--dim);min-height:1.5em}
+#status.err{color:var(--red)}
+.sum{display:grid;grid-template-columns:repeat(auto-fit,minmax(8.5em,1fr));gap:10px;margin-bottom:14px}
+.sum div{background:var(--bg);border-radius:12px;padding:10px 12px}
+.sum b{display:block;font-size:26px;font-weight:800;letter-spacing:-.02em;line-height:1.15;white-space:nowrap}
+.sum span{font-size:13px;color:var(--dim)}
+.sum .save b{color:var(--go)}
+#omap{height:min(52vh,420px);border-radius:12px;margin-bottom:14px;background:#0e1626}
+ol.stops{list-style:none;margin:0;padding:0}
+ol.stops li{display:grid;grid-template-columns:40px minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
+.num{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-weight:800;background:var(--ink);color:var(--bg);font-size:15px}
+.num.end{background:var(--blue)}
+.num.start{background:var(--go);color:var(--goInk)}
+.addr{font-weight:600;overflow-wrap:anywhere}
+.meta{font-size:13px;color:var(--dim)}
+.meta .late{color:var(--red);font-weight:600}
+.meta .ok{color:var(--go)}
+.meta .warn{color:var(--amber)}
+.eta{font-weight:800;white-space:nowrap;font-variant-numeric:tabular-nums}
+.fixpin{border:0;background:none;color:var(--blue);font-size:13px;padding:0;text-decoration:underline;cursor:pointer}
+/* drive */
+#drive{position:fixed;inset:0;top:0;z-index:500}
+#dmap{position:absolute;inset:0;background:#0e1626}
+.hud{position:absolute;z-index:600;top:calc(env(safe-area-inset-top,0px) + 70px);left:max(10px,env(safe-area-inset-left,0px));right:max(10px,env(safe-area-inset-right,0px));background:#0f5132;color:#fff;border-radius:16px;padding:12px 14px;display:grid;grid-template-columns:56px minmax(0,1fr);gap:12px;align-items:center;box-shadow:0 6px 20px #0008}
+.hud svg{width:56px;height:56px}
+.hud .d{font-size:30px;font-weight:800;line-height:1;letter-spacing:-.02em}
+.hud .t{font-size:17px;font-weight:600;line-height:1.25;margin-top:4px}
+.sheet{position:absolute;z-index:600;left:0;right:0;bottom:0;background:var(--panel);border-top:1px solid var(--line);border-radius:18px 18px 0 0;padding:14px max(16px,env(safe-area-inset-left,0px)) calc(14px + env(safe-area-inset-bottom,0px));box-shadow:0 -6px 20px #0008}
+.sheet .who{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:center}
+.sheet .big{font-size:20px;font-weight:800;line-height:1.2;overflow-wrap:anywhere}
+.sheet .num{width:44px;height:44px;font-size:18px}
+.acts{display:grid;grid-template-columns:2fr 1fr 1fr;gap:8px;margin-top:12px}
+.acts .done{background:var(--go);color:var(--goInk);border-color:var(--go);font-weight:800;font-size:18px}
+.acts2{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.acts2 .btn{min-height:40px;padding:6px 12px;font-size:14px;flex:1 1 auto}
+.arrived{outline:3px solid var(--go)}
+.fab{position:absolute;z-index:600;right:max(12px,env(safe-area-inset-right,0px));width:52px;height:52px;border-radius:50%;border:1px solid var(--line);background:var(--panel);display:grid;place-items:center;box-shadow:0 4px 14px #0008}
+.fab svg{width:24px;height:24px}
+.pin{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;font:800 13px Overpass,sans-serif;background:#eef2f7;color:#0b1220;border:2px solid #0b1220;box-shadow:0 2px 6px #0009}
+.pin.cur{background:var(--go);color:var(--goInk);width:36px;height:36px;font-size:15px}
+.pin.done{background:#4b5563;color:#cbd5e1}
+.pin.s{background:var(--go);color:var(--goInk)}
+.pin.e{background:var(--blue);color:#0b1220}
+.pin.approx{border-color:var(--amber);border-style:dashed}
+.me{width:20px;height:20px;border-radius:50%;background:var(--blue);border:3px solid #fff;box-shadow:0 0 0 6px #60a5fa44}
+.leaflet-container{font-family:Overpass,sans-serif}
+.leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.9) contrast(.9) saturate(.6)}
+.leaflet-control-attribution{background:#0b1220cc!important;color:#9fb0c8!important}
+.leaflet-control-attribution a{color:#9fb0c8!important}
+.note{font-size:13px;color:var(--dim);margin-top:10px}
+@media(max-width:420px){.row{grid-template-columns:minmax(0,1fr)}}
+</style>
+</head>
+<body>
+<header class="top">
+  <b>Flex <i>Navigator</i></b>
+  <div class="tabs"><button id="tabPlan" class="on">Plan</button><button id="tabDrive">Drive</button></div>
+</header>
+
+<main id="plan">
+  <section class="card">
+    <label class="f" for="start">Start</label>
+    <input type="text" id="start" autocomplete="off">
+    <div class="chips" id="startChips">
+      <button data-v="6 Farrington Blvd, Monroe Township, NJ 08831">Monroe VNJ2</button>
+      <button data-v="22 Hightstown-Cranbury Station Rd, Cranbury, NJ 08512">Cranbury VSC1</button>
+      <button data-v="GPS">My location</button>
+    </div>
+    <label class="f" for="end">End (leave empty to finish at the last stop)</label>
+    <input type="text" id="end" autocomplete="off">
+    <div class="chips" id="endChips">
+      <button data-v="213 Carnegie Center, Princeton, NJ 08540">Post office</button>
+      <button data-v="">Last stop</button>
+    </div>
+    <div class="row">
+      <div><label class="f" for="leave">Leave the station at</label><input type="time" id="leave"></div>
+      <div><label class="f" for="svc">Minutes at each stop</label><input type="number" id="svc" min="0" max="15" step="0.5"></div>
+    </div>
+    <label class="check"><input type="checkbox" id="strict"><span>Deliver earlier deadlines first (all 6:00 AM stops before 6:30 AM stops)</span></label>
+  </section>
+
+  <section class="card">
+    <h2>Stops <small id="count">0 stops</small></h2>
+    <div class="toolbar">
+      <label class="btn" for="shots">Read screenshots</label>
+      <input type="file" id="shots" accept="image/*" multiple hidden>
+      <button class="btn" id="clear">Clear</button>
+      <span class="msg" id="ocrMsg"></span>
+    </div>
+    <textarea id="stops" spellcheck="false" placeholder="One stop per line:
+12 Main St, Princeton | 6:00 AM | 1 pkg
+40 Oak Ave, Hillsborough | 6:30 AM | 2 pkg
+
+Or tap Read screenshots and pick your Flex itinerary screenshots. Overlapping screenshots are fine."></textarea>
+    <button class="btn primary" id="go">Find the fastest order</button>
+    <p id="status"></p>
+  </section>
+
+  <section class="card" id="result" hidden>
+    <h2>Fastest order <small id="tries"></small></h2>
+    <div class="sum" id="sum"></div>
+    <div id="omap"></div>
+    <ol class="stops" id="list"></ol>
+    <button class="btn primary" id="startDrive">Start driving</button>
+    <p class="note">Orange dashed pins were only found at street level. Tap "Fix pin", then drag the pin to the right house and optimise again.</p>
+  </section>
+</main>
+
+<main id="drive" hidden>
+  <div id="dmap"></div>
+  <div class="hud" id="hud" hidden><div id="arrow"></div><div><div class="d" id="hudD"></div><div class="t" id="hudT"></div></div></div>
+  <button class="fab" id="recenter" style="bottom:270px" aria-label="Follow me"><svg viewBox="0 0 24 24" fill="none" stroke="#eef2f7" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>
+  <button class="fab" id="voiceBtn" style="bottom:330px" aria-label="Voice on or off"></button>
+  <div class="sheet" id="sheet">
+    <div class="who"><div class="num" id="dNum">1</div><div><div class="big" id="dAddr"></div><div class="meta" id="dMeta"></div></div><div class="eta" id="dEta"></div></div>
+    <div class="acts">
+      <button class="btn done" id="bDone">Delivered</button>
+      <button class="btn" id="bSkip">Skip</button>
+      <button class="btn" id="bBack">Back</button>
+    </div>
+    <div class="acts2">
+      <a class="btn" id="bWaze" target="_blank" rel="noopener">Open in Waze</a>
+      <a class="btn" id="bGmaps" target="_blank" rel="noopener">Google Maps</a>
+      <button class="btn" id="bReopt">Re-optimise rest</button>
+    </div>
+  </div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+{
+const $ = s => document.querySelector(s);
+const OSRM = 'https://router.project-osrm.org';
+const NOMI = 'https://nominatim.openstreetmap.org/search';
+const KEY = 'flexnav.v1';
+
+// ---------- state ----------
+const DEF = {start:'6 Farrington Blvd, Monroe Township, NJ 08831', end:'213 Carnegie Center, Princeton, NJ 08540', svc:1.5, strict:true, stopsText:'', leave:'', plan:null, cur:0, voice:true, geo:{}};
+let S = DEF;
+try { S = Object.assign({}, DEF, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) {}
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} };
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const titleCase = s => s.toLowerCase().replace(/\b([a-z])/g, m => m.toUpperCase());
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// ---------- parsing (works on Flex itinerary text, OCR text or "addr, city | time | n pkg" lines) ----------
+function normTime(t) {
+  const m = t.match(/(\d{1,2})[:.](\d{2})\s*([ap])/i);
+  return m ? `${+m[1]}:${m[2]} ${m[3].toUpperCase()}M` : '';
+}
+function parseStops(txt) {
+  const out = [], seen = new Set();
+  let deadline = '', pending = null, last = null;
+  const push = s => {
+    s.address = s.address.replace(/\s+/g, ' ').trim();
+    s.city = (s.city || '').replace(/\s+/g, ' ').trim();
+    const k = (s.address + '|' + s.city).toLowerCase();
+    if (seen.has(k)) { last = out.find(o => (o.address + '|' + o.city).toLowerCase() === k); return; }
+    seen.add(k); out.push(s); last = s;
+  };
+  for (let raw of txt.split(/\r?\n/)) {
+    const line = raw.replace(/[|]{2,}/g, '|').trim();
+    if (!line) continue;
+    const ex = line.match(/expected\s*by\s*(\d{1,2}[:.]\d{2}\s*[ap]\.?\s*m)/i);
+    if (ex) { if (pending) { push(pending); pending = null; } deadline = normTime(ex[1]); continue; }
+    const pk = line.match(/deliver\s+(\d+)\s+packages?/i);
+    if (pk) { if (pending) { push(pending); pending = null; } if (last) last.pk = +pk[1]; continue; }
+    if (/^(next stop|current stop|itinerary|after you|#|[^a-z0-9]*$)/i.test(line) || /^\d{1,3}$/.test(line)) continue;
+    if (line.includes('|')) {
+      const parts = line.split('|').map(p => p.trim());
+      const [address, city = ''] = parts[0].split(/,(.+)/).map(p => (p || '').trim());
+      const s = {address, city, deadline: '', pk: 1};
+      for (const p of parts.slice(1)) { if (/\d[:.]\d{2}/.test(p)) s.deadline = normTime(p); const n = p.match(/(\d+)\s*p/i); if (n) s.pk = +n[1]; }
+      if (/^\d/.test(address)) push(s);
+      continue;
+    }
+    if (/^\d+[a-z]?\s+[a-z]/i.test(line)) {
+      if (pending) push(pending);
+      if (line.includes(',')) { const [a, c] = line.split(/,(.+)/); pending = null; push({address: a, city: c, deadline, pk: 1}); }
+      else pending = {address: line, city: '', deadline, pk: 1};
+      continue;
+    }
+    if (pending && /^[a-z][a-z .'-]+$/i.test(line)) { pending.city = line; push(pending); pending = null; continue; }
+  }
+  if (pending) push(pending);
+  return out.map(s => ({...s, address: titleCase(s.address), city: titleCase(s.city)}));
+}
+const fmtLine = s => `${s.address}, ${s.city}${s.deadline ? ' | ' + s.deadline : ''} | ${s.pk || 1} pkg`;
+
+// ---------- screenshots -> text ----------
+let tessP = null;
+function loadTess() {
+  return tessP ||= new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js'; sc.onload = () => res(window.Tesseract); sc.onerror = rej; document.head.append(sc); });
+}
+function prep(file) { // invert dark screenshots to black-on-white for OCR
+  return new Promise((res, rej) => {
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+      const x = c.getContext('2d'); x.drawImage(img, 0, 0);
+      const d = x.getImageData(0, 0, c.width, c.height), p = d.data;
+      let sum = 0; for (let i = 0; i < p.length; i += 40) sum += p[i] + p[i+1] + p[i+2];
+      const dark = sum / (p.length / 40) / 3 < 110;
+      for (let i = 0; i < p.length; i += 4) { let g = .3*p[i] + .59*p[i+1] + .11*p[i+2]; if (dark) g = 255 - g; g = g < 150 ? 0 : 255; p[i] = p[i+1] = p[i+2] = g; }
+      x.putImageData(d, 0, 0); URL.revokeObjectURL(img.src); res(c);
+    };
+    img.onerror = rej; img.src = URL.createObjectURL(file);
+  });
+}
+$('#shots').addEventListener('change', async e => {
+  const files = [...e.target.files]; if (!files.length) return;
+  const msg = $('#ocrMsg');
+  try {
+    msg.textContent = 'Loading reader…';
+    const T = await loadTess();
+    const w = await T.createWorker('eng', 1, {
+      workerPath: 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js',
+      corePath: 'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1',
+      langPath: 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/4.0.0_best_int',
+      workerBlobURL: false
+    }).catch(() => T.createWorker('eng'));
+    let all = '';
+    for (let i = 0; i < files.length; i++) {
+      msg.textContent = `Reading screenshot ${i + 1} of ${files.length}…`;
+      const { data } = await w.recognize(await prep(files[i]));
+      all += '\n' + data.text;
+    }
+    await w.terminate();
+    const found = parseStops(all), have = parseStops($('#stops').value);
+    const keys = new Set(have.map(s => (s.address + '|' + s.city).toLowerCase()));
+    const add = found.filter(s => !keys.has((s.address + '|' + s.city).toLowerCase()));
+    $('#stops').value = have.concat(add).map(fmtLine).join('\n');
+    msg.textContent = `Added ${add.length} stops. Check them against the Flex app.`;
+    onStopsInput();
+  } catch (err) { msg.textContent = 'Could not read the screenshots. Type or paste the stops instead.'; }
+  e.target.value = '';
+});
+
+// ---------- geocoding + routing ----------
+let lastNomi = 0;
+async function nomi(q) {
+  const wait = 1100 - (Date.now() - lastNomi); if (wait > 0) await sleep(wait);
+  lastNomi = Date.now();
+  const u = `${NOMI}?format=jsonv2&limit=1&countrycodes=us&viewbox=-75.3,40.9,-73.9,39.9&q=${encodeURIComponent(q)}`;
+  const r = await fetch(u, { headers: { 'Accept-Language': 'en' } });
+  if (!r.ok) throw new Error('lookup ' + r.status);
+  return (await r.json())[0];
+}
+async function geocode(address, city) {
+  const clean = address.replace(/\b(unit|apt|apartment|ste|suite|bldg|#)\s*[\w-]+/ig, '').replace(/\s+/g, ' ').trim();
+  const key = (clean + ', ' + city).toLowerCase();
+  if (S.geo[key]) return S.geo[key];
+  let r = null;
+  for (const q of [`${clean}, ${city}, NJ`, `${clean}, NJ`]) { r = await nomi(q); if (r) break; }
+  if (!r) return null;
+  const g = { lat: +r.lat, lng: +r.lon, approx: !(r.addresstype === 'building' || r.type === 'house' || r.addresstype === 'house' || r.category === 'building') };
+  S.geo[key] = g; save(); return g;
+}
+function getGPS(timeout = 10000) {
+  return new Promise((res, rej) => navigator.geolocation ? navigator.geolocation.getCurrentPosition(p => res({ lat: p.coords.latitude, lng: p.coords.longitude }), rej, { enableHighAccuracy: true, timeout, maximumAge: 15000 }) : rej(new Error('no gps')));
+}
+async function point(text) {
+  if (text === 'GPS') return { ...(await getGPS()), label: 'My location' };
+  const m = text.match(/^(.*?),\s*(.*)$/);
+  const g = m ? await geocode(m[1], m[2]) : null;
+  if (!g) throw new Error('Could not find: ' + text);
+  return { ...g, label: text };
+}
+const lonlat = p => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`;
+async function table(pts) {
+  const r = await fetch(`${OSRM}/table/v1/driving/${pts.map(lonlat).join(';')}?annotations=duration,distance`);
+  const j = await r.json(); if (j.code !== 'Ok') throw new Error('Routing service: ' + (j.message || j.code));
+  return j;
+}
+async function route(pts, steps) {
+  const r = await fetch(`${OSRM}/route/v1/driving/${pts.map(lonlat).join(';')}?overview=full&geometries=geojson&steps=${steps ? 'true' : 'false'}`);
+  const j = await r.json(); if (j.code !== 'Ok') throw new Error('Routing service: ' + (j.message || j.code));
+  return j.routes[0];
+}
+
+// ---------- optimiser: many tries, keep the fastest ----------
+const toMin = t => { const m = (t || '').match(/(\d+):(\d+)\s*([AP])/); if (!m) return 1e9; let h = +m[1] % 12; if (m[3] === 'P') h += 12; return h * 60 + +m[2]; };
+async function solve(D, rank, n, hasEnd, initial, onTick, budget = 4000) {
+  const E = n + 1;
+  const travel = s => { let c = D[0][s[0]]; for (let i = 0; i < s.length - 1; i++) c += D[s[i]][s[i+1]]; if (hasEnd) c += D[s[s.length-1]][E]; return c; };
+  const cost = s => { let c = travel(s); for (let i = 0; i < s.length - 1; i++) if (rank[s[i]] > rank[s[i+1]]) c += 1e7; return c; };
+  function local(s) {
+    let c = cost(s), imp = true;
+    while (imp) {
+      imp = false;
+      for (let i = 0; i < s.length - 1; i++) for (let j = i + 1; j < s.length; j++) {
+        const t = s.slice(0, i).concat(s.slice(i, j + 1).reverse(), s.slice(j + 1)), tc = cost(t);
+        if (tc < c - 1e-6) { s = t; c = tc; imp = true; }
+      }
+      for (let L = 1; L <= 3; L++) for (let i = 0; i + L <= s.length; i++) {
+        const seg = s.slice(i, i + L), rest = s.slice(0, i).concat(s.slice(i + L));
+        for (let k = 0; k <= rest.length; k++) {
+          if (k === i) continue;
+          const t = rest.slice(0, k).concat(seg, rest.slice(k)), tc = cost(t);
+          if (tc < c - 1e-6) { s = t; c = tc; imp = true; break; }
+        }
+      }
+    }
+    return [s, c];
+  }
+  function greedy() {
+    let cur = 0; const left = new Set(Array.from({ length: n }, (_, i) => i + 1)), s = [];
+    while (left.size) {
+      const minR = Math.min(...[...left].map(x => rank[x]));
+      const cand = [...left].filter(x => rank[x] === minR).sort((a, b) => D[cur][a] - D[cur][b]);
+      const r = Math.random(), k = Math.min(cand.length - 1, r < .55 ? 0 : r < .85 ? 1 : 2);
+      cur = cand[k]; left.delete(cur); s.push(cur);
+    }
+    return s;
+  }
+  function kick(s) {
+    if (s.length < 8) return greedy();
+    const c = [1, 2, 3].map(() => 1 + Math.floor(Math.random() * (s.length - 2))).sort((a, b) => a - b);
+    return s.slice(0, c[0]).concat(s.slice(c[1], c[2]), s.slice(c[0], c[1]), s.slice(c[2]));
+  }
+  let [bs, bc] = local(initial.slice()), tries = 1;
+  const t0 = performance.now();
+  while (performance.now() - t0 < budget && n > 2) {
+    const [s, c] = local(tries % 3 === 2 ? kick(bs) : greedy());
+    tries++;
+    if (c < bc - 1e-6) { bs = s; bc = c; }
+    if (tries % 4 === 0) { onTick(tries, travel(bs)); await sleep(0); }
+  }
+  return { order: bs, travel: travel(bs), tries, initialTravel: travel(initial) };
+}
+
+async function optimise(startPt, endPt, stops, idxs, keepFirst) {
+  const pts = [startPt, ...idxs.map(i => stops[i])]; if (endPt) pts.push(endPt);
+  setStatus('Getting driving times…');
+  const t = await table(pts);
+  const D = t.durations.map(r => r.map(v => v ?? 1e6));
+  const times = [...new Set(idxs.map(i => toMin(stops[i].deadline)))].sort((a, b) => a - b);
+  const rank = [-1, ...idxs.map(i => S.strict ? times.indexOf(toMin(stops[i].deadline)) : 0), 1e9];
+  const n = idxs.length;
+  const init = Array.from({ length: n }, (_, i) => i + 1);
+  const res = await solve(D, rank, n, !!endPt, init, (k, tr) => setStatus(`Tried ${k} orders… best so far ${Math.round(tr / 60)} min of driving`));
+  const order = res.order.map(k => idxs[k - 1]);
+  const seq = [0, ...res.order, ...(endPt ? [n + 1] : [])];
+  const legs = [], legDist = [];
+  for (let i = 0; i < seq.length - 1; i++) { legs.push(D[seq[i]][seq[i+1]]); legDist.push(t.distances ? t.distances[seq[i]][seq[i+1]] : 0); }
+  return { order, legs, legDist, tries: res.tries, travel: res.travel, initialTravel: res.initialTravel };
+}
+
+// ---------- plan screen ----------
+const setStatus = (m, err) => { $('#status').textContent = m; $('#status').className = err ? 'err' : ''; };
+function onStopsInput() {
+  S.stopsText = $('#stops').value; save();
+  const n = parseStops(S.stopsText).length; $('#count').textContent = `${n} stop${n === 1 ? '' : 's'}`;
+}
+function initForm() {
+  $('#start').value = S.start; $('#end').value = S.end; $('#svc').value = S.svc; $('#strict').checked = S.strict; $('#stops').value = S.stopsText;
+  const now = new Date(); $('#leave').value = S.leave || `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  onStopsInput();
+}
+$('#stops').addEventListener('input', onStopsInput);
+$('#clear').addEventListener('click', () => { $('#stops').value = ''; onStopsInput(); $('#ocrMsg').textContent = ''; });
+$('#startChips').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { $('#start').value = b.dataset.v; S.start = b.dataset.v; save(); } });
+$('#endChips').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { $('#end').value = b.dataset.v; S.end = b.dataset.v; save(); } });
+['start', 'end', 'svc', 'leave'].forEach(id => $('#' + id).addEventListener('change', e => { S[id] = id === 'svc' ? +e.target.value : e.target.value; save(); }));
+$('#strict').addEventListener('change', e => { S.strict = e.target.checked; save(); });
+
+$('#go').addEventListener('click', async () => {
+  const btn = $('#go'); btn.disabled = true;
+  try {
+    const stops = parseStops($('#stops').value);
+    if (stops.length < 1) throw new Error('Add at least one stop.');
+    if (stops.length > 90) throw new Error('Up to 90 stops at a time.');
+    setStatus('Finding the start…');
+    const startPt = await point($('#start').value.trim() || 'GPS');
+    const endText = $('#end').value.trim();
+    const endPt = endText ? await point(endText) : null;
+    const missing = [];
+    for (let i = 0; i < stops.length; i++) {
+      const s = stops[i];
+      setStatus(`Finding addresses… ${i + 1} of ${stops.length}`);
+      const prev = S.plan?.stops?.find(p => p.address === s.address && p.city === s.city && p.moved);
+      const g = prev ? prev : await geocode(s.address, s.city);
+      if (!g) missing.push(`${s.address}, ${s.city}`); else Object.assign(s, { lat: g.lat, lng: g.lng, approx: g.approx, moved: !!prev?.moved });
+    }
+    if (missing.length) throw new Error('Could not find: ' + missing.join('; ') + '. Fix the spelling or add the town, then try again.');
+    const r = await optimise(startPt, endPt, stops, stops.map((_, i) => i));
+    S.plan = { startPt, endPt, stops, ...r, svc: +$('#svc').value || 0, leave: $('#leave').value, status: {} };
+    S.cur = 0; save();
+    setStatus(''); renderPlan();
+    $('#result').scrollIntoView({ behavior: 'smooth' });
+  } catch (err) { setStatus(err.message || String(err), true); }
+  btn.disabled = false;
+});
+
+const clock = m => { m = ((Math.round(m) % 1440) + 1440) % 1440; const h = Math.floor(m / 60), mm = String(m % 60).padStart(2, '0'); return `${h % 12 || 12}:${mm} ${h < 12 ? 'AM' : 'PM'}`; };
+function etas(P) {
+  const [h, m] = (P.leave || '0:0').split(':').map(Number); let t = h * 60 + m; const out = [];
+  P.order.forEach((si, k) => { t += P.legs[k] / 60; out.push(t); t += P.svc; });
+  const end = P.endPt ? t + P.legs[P.legs.length - 1] / 60 : t;
+  return { out, end };
+}
+let omap, olayer;
+function renderPlan() {
+  const P = S.plan; if (!P) return;
+  $('#result').hidden = false;
+  const E = etas(P), drive = P.travel / 60, svcMin = P.svc * P.order.length;
+  const [lh, lm] = (P.leave || '0:0').split(':').map(Number);
+  const saved = (P.initialTravel - P.travel) / 60, miles = P.legDist.reduce((a, b) => a + b, 0) / 1609.34;
+  $('#tries').textContent = `best of ${P.tries} tries`;
+  $('#sum').innerHTML = `
+    <div><b>${clock(E.end)}</b><span>${P.endPt ? 'Arrive at end' : 'Last stop done'}</span></div>
+    <div><b>${Math.round(drive + svcMin)} min</b><span>${Math.round(drive)} driving + ${Math.round(svcMin)} at stops</span></div>
+    <div><b>${miles.toFixed(1)} mi</b><span>Total distance</span></div>
+    <div class="save"><b>${saved >= 0.5 ? Math.round(saved) + ' min' : 'Same'}</b><span>${saved >= 0.5 ? 'Saved vs Flex order' : 'Flex order was already good'}</span></div>`;
+  const li = [`<li><div class="num start">S</div><div><div class="addr">${esc(P.startPt.label)}</div><div class="meta">Start</div></div><div class="eta">${clock(lh * 60 + lm)}</div></li>`];
+  P.order.forEach((si, k) => {
+    const s = P.stops[si], eta = E.out[k];
+    let dl = toMin(s.deadline); if (dl < lh * 60 + lm) dl += 1440; // deadline is tomorrow morning
+    const st = s.deadline ? (eta <= dl ? `<span class="ok">by ${esc(s.deadline)}</span>` : `<span class="late">late for ${esc(s.deadline)}</span>`) : '';
+    li.push(`<li><div class="num">${k + 1}</div><div><div class="addr">${esc(s.address)}</div><div class="meta">${esc(s.city)} · ${s.pk || 1} pkg${st ? ' · ' + st : ''}${s.approx && !s.moved ? ' · <span class="warn">street only</span> <button class="fixpin" data-k="' + k + '">Fix pin</button>' : ''}</div></div><div class="eta">${clock(eta)}</div></li>`);
+  });
+  if (P.endPt) li.push(`<li><div class="num end">E</div><div><div class="addr">${esc(P.endPt.label)}</div><div class="meta">End</div></div><div class="eta">${clock(E.end)}</div></li>`);
+  $('#list').innerHTML = li.join('');
+  drawOverview();
+}
+$('#list').addEventListener('click', e => {
+  const b = e.target.closest('.fixpin'); if (!b) return;
+  const k = +b.dataset.k, m = omarkers[k]; if (!m) return;
+  omap.setView(m.getLatLng(), 17); m.dragging.enable();
+  setStatus('');
+  b.textContent = 'Drag the pin, then tap Find the fastest order again';
+});
+let omarkers = [];
+function pinIcon(txt, cls) { return L.divIcon({ className: '', html: `<div class="pin ${cls}">${txt}</div>`, iconSize: [30, 30], iconAnchor: [15, 15] }); }
+async function drawOverview() {
+  const P = S.plan;
+  if (!omap) { omap = L.map('omap', { zoomControl: false, attributionControl: true }); tiles().addTo(omap); }
+  if (olayer) olayer.remove(); olayer = L.layerGroup().addTo(omap); omarkers = [];
+  const pts = [P.startPt, ...P.order.map(i => P.stops[i]), ...(P.endPt ? [P.endPt] : [])];
+  L.marker([P.startPt.lat, P.startPt.lng], { icon: pinIcon('S', 's') }).addTo(olayer);
+  if (P.endPt) L.marker([P.endPt.lat, P.endPt.lng], { icon: pinIcon('E', 'e') }).addTo(olayer);
+  P.order.forEach((si, k) => {
+    const s = P.stops[si];
+    const m = L.marker([s.lat, s.lng], { icon: pinIcon(k + 1, s.approx && !s.moved ? 'approx' : ''), draggable: false }).addTo(olayer);
+    m.on('dragend', () => { const ll = m.getLatLng(); s.lat = ll.lat; s.lng = ll.lng; s.moved = true; s.approx = false; save(); setStatus('Pin moved. Tap Find the fastest order to re-optimise.'); });
+    omarkers.push(m);
+  });
+  omap.fitBounds(L.latLngBounds(pts.map(p => [p.lat, p.lng])), { padding: [24, 24] });
+  setTimeout(() => omap.invalidateSize(), 50);
+  try { const r = await route(pts, false); L.polyline(r.geometry.coordinates.map(c => [c[1], c[0]]), { color: '#34d399', weight: 5, opacity: .9 }).addTo(olayer); } catch (e) {}
+}
+const tiles = () => L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap' });
+
+// ---------- drive screen ----------
+let dmap, dlayer, meMarker, leg = null, follow = true, watchId = null, pos = null, offCount = 0, lastRoute = 0, arrivedSaid = -1, wakeLock = null;
+function show(view) {
+  $('#plan').hidden = view !== 'plan'; $('#drive').hidden = view !== 'drive';
+  $('#tabPlan').classList.toggle('on', view === 'plan'); $('#tabDrive').classList.toggle('on', view === 'drive');
+  if (view === 'drive') startDrive(); else stopWatch();
+}
+$('#tabPlan').addEventListener('click', () => show('plan'));
+$('#tabDrive').addEventListener('click', () => { if (!S.plan) { setStatus('Plan a route first.', true); return; } show('drive'); });
+$('#startDrive').addEventListener('click', () => { say('Starting route.'); show('drive'); });
+
+function say(t) { if (!S.voice || !window.speechSynthesis) return; try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(t); u.lang = 'en-US'; u.rate = 1.02; speechSynthesis.speak(u); } catch (e) {} }
+function voiceIcon() { $('#voiceBtn').innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="${S.voice ? '#34d399' : '#9fb0c8'}" stroke-width="2"><path d="M4 9v6h4l5 4V5L8 9z"/>${S.voice ? '<path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/>' : '<path d="M17 9l5 6M22 9l-5 6"/>'}</svg>`; }
+$('#voiceBtn').addEventListener('click', () => { S.voice = !S.voice; save(); voiceIcon(); if (S.voice) say('Voice on.'); else speechSynthesis?.cancel(); });
+$('#recenter').addEventListener('click', () => { follow = true; if (pos) dmap.setView([pos.lat, pos.lng], 17); });
+
+function hav(a, b) { const R = 6371000, r = Math.PI / 180, dLa = (b.lat - a.lat) * r, dLo = (b.lng - a.lng) * r; const h = Math.sin(dLa / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLo / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h)); }
+function distToLine(p, cs) {
+  const kx = Math.cos(p.lat * Math.PI / 180) * 111320, ky = 110540; let best = Infinity;
+  for (let i = 0; i < cs.length - 1; i++) {
+    const ax = (cs[i][1] - p.lng) * kx, ay = (cs[i][0] - p.lat) * ky, bx = (cs[i+1][1] - p.lng) * kx, by = (cs[i+1][0] - p.lat) * ky;
+    const dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy; let t = L2 ? -(ax * dx + ay * dy) / L2 : 0; t = Math.max(0, Math.min(1, t));
+    best = Math.min(best, Math.hypot(ax + t * dx, ay + t * dy));
+  }
+  return best;
+}
+function fmtDist(m) { const ft = m * 3.28084; if (ft < 1000) return `${Math.max(50, Math.round(ft / 50) * 50)} feet`; const mi = m / 1609.34; return `${mi < 10 ? mi.toFixed(1) : Math.round(mi)} miles`; }
+function instr(st) {
+  const m = st.maneuver, t = m.type, mod = m.modifier || '', name = st.name || st.ref || '';
+  const onto = name ? ` onto ${name}` : '';
+  const verb = { left: 'Turn left', right: 'Turn right', 'slight left': 'Bear left', 'slight right': 'Bear right', 'sharp left': 'Turn sharp left', 'sharp right': 'Turn sharp right', uturn: 'Make a U-turn', straight: 'Continue straight' }[mod] || 'Continue';
+  if (t === 'arrive') return 'Arrive at the stop';
+  if (t === 'depart') return `Head out${name ? ' on ' + name : ''}`;
+  if (t === 'roundabout' || t === 'rotary') return `At the roundabout, take exit ${m.exit || 1}${onto}`;
+  if (t === 'exit roundabout' || t === 'exit rotary') return `Exit the roundabout${onto}`;
+  if (t === 'on ramp') return `Take the ramp${mod.includes('left') ? ' on the left' : ''}${onto}`;
+  if (t === 'off ramp') return `Take the exit${mod.includes('left') ? ' on the left' : ''}${onto}`;
+  if (t === 'fork') return `Keep ${mod.includes('left') ? 'left' : 'right'} at the fork${onto}`;
+  if (t === 'merge') return `Merge${onto}`;
+  if (t === 'end of road') return `At the end of the road, ${verb.toLowerCase()}${onto}`;
+  if (t === 'new name' || t === 'continue') return mod && mod !== 'straight' ? `${verb}${onto}` : `Continue${onto}`;
+  return `${verb}${onto}`;
+}
+function arrowSvg(st) {
+  const mod = st?.maneuver?.modifier || 'straight', t = st?.maneuver?.type;
+  if (t === 'arrive') return '<svg viewBox="0 0 56 56"><circle cx="28" cy="28" r="14" fill="#fff"/><circle cx="28" cy="28" r="6" fill="#0f5132"/></svg>';
+  const a = { left: -90, right: 90, 'slight left': -45, 'slight right': 45, 'sharp left': -135, 'sharp right': 135, uturn: 180, straight: 0 }[mod] ?? 0;
+  return `<svg viewBox="0 0 56 56"><g transform="rotate(${a} 28 28)"><path d="M28 6 L44 26 H33 V50 H23 V26 H12 Z" fill="#fff"/></g></svg>`;
+}
+const curStop = () => S.plan && S.plan.order[S.cur] !== undefined ? S.plan.stops[S.plan.order[S.cur]] : null;
+const curTarget = () => curStop() || (S.plan?.endPt && S.cur === S.plan.order.length ? { ...S.plan.endPt, address: S.plan.endPt.label, city: '', end: true } : null);
+
+function startDrive() {
+  if (!dmap) {
+    dmap = L.map('dmap', { zoomControl: false }); tiles().addTo(dmap);
+    dmap.on('dragstart', () => { follow = false; });
+  }
+  setTimeout(() => dmap.invalidateSize(), 50);
+  voiceIcon(); drawDriveMarkers(); renderSheet();
+  if (navigator.geolocation && watchId === null) watchId = navigator.geolocation.watchPosition(onPos, () => {}, { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 });
+  try { navigator.wakeLock?.request('screen').then(w => wakeLock = w).catch(() => {}); } catch (e) {}
+  newLeg();
+}
+function stopWatch() { if (watchId !== null) { navigator.geolocation.clearWatch(watchId); watchId = null; } try { wakeLock?.release(); } catch (e) {} }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !$('#drive').hidden) try { navigator.wakeLock?.request('screen').then(w => wakeLock = w).catch(() => {}); } catch (e) {} });
+
+function drawDriveMarkers() {
+  const P = S.plan; if (dlayer) dlayer.remove(); dlayer = L.layerGroup().addTo(dmap);
+  if (P.endPt) L.marker([P.endPt.lat, P.endPt.lng], { icon: pinIcon('E', 'e') }).addTo(dlayer);
+  P.order.forEach((si, k) => { const s = P.stops[si], st = P.status[si]; L.marker([s.lat, s.lng], { icon: pinIcon(k + 1, k === S.cur ? 'cur' : st ? 'done' : ''), zIndexOffset: k === S.cur ? 1000 : 0 }).addTo(dlayer); });
+  if (leg?.line) leg.line.addTo(dlayer);
+}
+function renderSheet() {
+  const P = S.plan, s = curTarget();
+  $('#sheet').classList.remove('arrived');
+  if (!s) { $('#dNum').textContent = '✓'; $('#dAddr').textContent = 'All stops done'; $('#dMeta').textContent = `${Object.values(P.status).filter(v => v === 'done').length} delivered`; $('#dEta').textContent = ''; $('#hud').hidden = true; return; }
+  $('#dNum').textContent = s.end ? 'E' : S.cur + 1;
+  $('#dAddr').textContent = s.address;
+  $('#dMeta').textContent = s.end ? 'End of route' : `${s.city} · ${s.pk || 1} pkg${s.deadline ? ' · by ' + s.deadline : ''} · stop ${S.cur + 1} of ${P.order.length}`;
+  $('#bDone').textContent = s.end ? 'Finish' : 'Delivered';
+  $('#bWaze').href = `https://waze.com/ul?ll=${s.lat},${s.lng}&navigate=yes`;
+  $('#bGmaps').href = `https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lng}&travelmode=driving`;
+}
+async function newLeg(fromPos) {
+  const P = S.plan, tgt = curTarget(); if (!tgt) { leg = null; return; }
+  const prev = S.cur === 0 ? P.startPt : P.stops[P.order[S.cur - 1]];
+  const from = fromPos || (pos && Date.now() - pos.t < 60000 ? pos : prev);
+  lastRoute = Date.now(); offCount = 0;
+  try {
+    const r = await route([from, tgt], true);
+    const coords = r.geometry.coordinates.map(c => [c[1], c[0]]);
+    const steps = r.legs[0].steps.map(st => ({ loc: { lat: st.maneuver.location[1], lng: st.maneuver.location[0] }, text: instr(st), st, far: false, near: false }));
+    if (leg?.line) leg.line.remove();
+    leg = { coords, steps, i: Math.min(1, steps.length - 1), line: L.polyline(coords, { color: '#34d399', weight: 7, opacity: .95 }), dur: r.duration, dist: r.distance };
+    leg.line.addTo(dlayer);
+    $('#dEta').textContent = `${Math.max(1, Math.round(r.duration / 60))} min`;
+    if (follow && pos) dmap.setView([pos.lat, pos.lng], 17); else dmap.fitBounds(L.latLngBounds(coords), { padding: [40, 40] });
+    updateHud(from);
+    if (!fromPos) say(`Next stop: ${tgt.address}. ${fmtDist(r.distance)}. ${leg.steps[leg.i].text}.`);
+  } catch (e) { $('#hud').hidden = false; $('#arrow').innerHTML = ''; $('#hudD').textContent = 'No route'; $('#hudT').textContent = 'Check signal, or use Open in Waze.'; }
+}
+function updateHud(p) {
+  if (!leg) return; const st = leg.steps[leg.i]; if (!st) return;
+  $('#hud').hidden = false; $('#arrow').innerHTML = arrowSvg(st.st);
+  $('#hudD').textContent = p ? fmtDist(hav(p, st.loc)) : ''; $('#hudT').textContent = st.text;
+}
+function onPos(g) {
+  pos = { lat: g.coords.latitude, lng: g.coords.longitude, t: Date.now() };
+  if (!meMarker) meMarker = L.marker([pos.lat, pos.lng], { icon: L.divIcon({ className: '', html: '<div class="me"></div>', iconSize: [20, 20], iconAnchor: [10, 10] }), zIndexOffset: 2000 }).addTo(dmap);
+  else meMarker.setLatLng([pos.lat, pos.lng]);
+  if (follow) dmap.setView([pos.lat, pos.lng], Math.max(dmap.getZoom() || 17, 16), { animate: true });
+  const tgt = curTarget(); if (!tgt || !leg) return;
+  // arrival
+  const dT = hav(pos, tgt);
+  if (dT < 45) { $('#sheet').classList.add('arrived'); if (arrivedSaid !== S.cur) { arrivedSaid = S.cur; say(tgt.end ? 'You have arrived. Route complete.' : `Arriving at ${tgt.address}. ${tgt.pk > 1 ? tgt.pk + ' packages.' : ''}`); } }
+  // maneuvers
+  let st = leg.steps[leg.i];
+  if (st) {
+    const d = hav(pos, st.loc);
+    if (d < 25 && leg.i < leg.steps.length - 1) { leg.i++; st = leg.steps[leg.i]; }
+    else {
+      if (!st.far && d < 400 && d > 120) { st.far = true; say(`In ${fmtDist(d)}, ${st.text}`); }
+      if (!st.near && d <= 90) { st.near = st.far = true; say(st.text); }
+    }
+  }
+  updateHud(pos);
+  // off route -> reroute
+  if (distToLine(pos, leg.coords) > 70) { if (++offCount >= 3 && Date.now() - lastRoute > 12000) { say('Rerouting.'); newLeg(pos); } } else offCount = 0;
+}
+function advance(statusVal) {
+  const P = S.plan, si = P.order[S.cur];
+  if (si === undefined) { if (curTarget()?.end) { S.cur++; save(); say('Route complete.'); renderSheet(); if (leg?.line) leg.line.remove(); leg = null; $('#hud').hidden = true; } return; }
+  P.status[si] = statusVal; S.cur++; save();
+  drawDriveMarkers(); renderSheet(); newLeg();
+}
+$('#bDone').addEventListener('click', () => advance('done'));
+$('#bSkip').addEventListener('click', () => {
+  const P = S.plan, si = P.order[S.cur]; if (si === undefined) return;
+  P.order.splice(S.cur, 1); P.order.push(si); P.status[si] = undefined; save(); // move to the end
+  drawDriveMarkers(); renderSheet(); newLeg(); say('Stop moved to the end.');
+});
+$('#bBack').addEventListener('click', () => { if (S.cur > 0) { S.cur--; delete S.plan.status[S.plan.order[S.cur]]; save(); drawDriveMarkers(); renderSheet(); newLeg(); } });
+$('#bReopt').addEventListener('click', async () => {
+  const P = S.plan, rest = P.order.slice(S.cur); if (rest.length < 2) return;
+  const b = $('#bReopt'); b.disabled = true; b.textContent = 'Optimising…';
+  try {
+    const from = pos && Date.now() - pos.t < 60000 ? { lat: pos.lat, lng: pos.lng, label: 'Here' } : (S.cur ? P.stops[P.order[S.cur - 1]] : P.startPt);
+    const r = await optimise(from, P.endPt, P.stops, rest);
+    P.order = P.order.slice(0, S.cur).concat(r.order); save();
+    const saved = Math.round((r.initialTravel - r.travel) / 60);
+    say(saved > 0 ? `Re-optimised. Saves about ${saved} minutes.` : 'Your order is already the fastest.');
+    drawDriveMarkers(); renderSheet(); newLeg();
+  } catch (e) { say('Could not re-optimise.'); }
+  b.disabled = false; b.textContent = 'Re-optimise rest';
+});
+
+initForm();
+if (S.plan) renderPlan();
+}
+</script>
+</body>
+</html>
