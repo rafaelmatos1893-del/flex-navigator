@@ -151,7 +151,7 @@ Or tap Read screenshots and pick your Flex itinerary screenshots. Overlapping sc
     <div id="omap"></div>
     <ol class="stops" id="list"></ol>
     <button class="btn primary" id="startDrive">Start driving</button>
-    <p class="note">Orange dashed pins were only found at street level. Tap "Fix pin", then drag the pin to the right house and optimise again.</p>
+    <p class="note">Check the green S (start) and blue E (end) pins are in the right place; you can drag them. Orange dashed pins were only found at street level: tap "Fix pin", drag it to the right house, then find the fastest order again.</p>
   </section>
 </main>
 
@@ -223,7 +223,7 @@ function parseStops(txt) {
       if (/^\d/.test(address)) push(s);
       continue;
     }
-    if (/^\d+[a-z]?\s+[a-z]/i.test(line)) {
+    if (/^\d+[a-z]?\s+[a-z]/i.test(line) && !/(stop|expected|deliver|package|itinerary)/i.test(line)) {
       if (pending) push(pending);
       if (line.includes(',')) { const [a, c] = line.split(/,(.+)/); pending = null; push({address: a, city: c, deadline, pk: 1}); }
       else pending = {address: line, city: '', deadline, pk: 1};
@@ -265,9 +265,8 @@ $('#shots').addEventListener('change', async e => {
     const w = await T.createWorker('eng', 1, {
       workerPath: 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js',
       corePath: 'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1',
-      langPath: 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/4.0.0_best_int',
-      workerBlobURL: false
-    }).catch(() => T.createWorker('eng'));
+      langPath: 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/4.0.0_best_int'
+    });
     let all = '';
     for (let i = 0; i < files.length; i++) {
       msg.textContent = `Reading screenshot ${i + 1} of ${files.length}…`;
@@ -301,7 +300,7 @@ if (!S.geo2) { S.geo2 = {}; delete S.geo; }
 // candidates for "street, town"; town names like Belle Mead are often unknown to the map, so a street-only search is the backup
 async function cands(address, city) {
   const clean = cleanAddr(address);
-  let c = await nomi(`${clean}, ${city}, NJ`, 5);
+  let c = await nomi(city ? `${clean}, ${city}, NJ` : `${clean}, NJ`, 5);
   if (!c.length) c = await nomi(`${clean}, NJ`, 10);
   return c;
 }
@@ -326,6 +325,7 @@ async function geocodeStops(stops, anchor, onStep) {
     const s = stops[i], k = gkey(s.address, s.city);
     let best = lists[i].slice().sort((a, b) => hav(a, center) - hav(b, center))[0];
     if (!best || hav(best, center) > 20000) {
+      onStep(i, true);
       const more = await nomi(`${cleanAddr(s.address)}, NJ`, 10);
       const all = lists[i].concat(more).sort((a, b) => hav(a, center) - hav(b, center));
       best = all[0];
@@ -435,14 +435,14 @@ function onStopsInput() {
 }
 function initForm() {
   $('#start').value = S.start; $('#end').value = S.end; $('#svc').value = S.svc; $('#strict').checked = S.strict; $('#stops').value = S.stopsText;
-  const now = new Date(); $('#leave').value = S.leave || `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  const now = new Date(); $('#leave').value = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
   onStopsInput();
 }
 $('#stops').addEventListener('input', onStopsInput);
 $('#clear').addEventListener('click', () => { $('#stops').value = ''; onStopsInput(); $('#ocrMsg').textContent = ''; });
 $('#startChips').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { $('#start').value = b.dataset.v; S.start = b.dataset.v; save(); } });
 $('#endChips').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { $('#end').value = b.dataset.v; S.end = b.dataset.v; save(); } });
-['start', 'end', 'svc', 'leave'].forEach(id => $('#' + id).addEventListener('change', e => { S[id] = id === 'svc' ? +e.target.value : e.target.value; save(); }));
+['start', 'end', 'svc'].forEach(id => $('#' + id).addEventListener('change', e => { S[id] = id === 'svc' ? +e.target.value : e.target.value; save(); }));
 $('#strict').addEventListener('change', e => { S.strict = e.target.checked; save(); });
 
 $('#go').addEventListener('click', async () => {
@@ -455,7 +455,7 @@ $('#go').addEventListener('click', async () => {
     const startPt = await point($('#start').value.trim() || 'GPS');
     const endText = $('#end').value.trim();
     const endPt = endText ? await point(endText) : null;
-    await geocodeStops(stops, startPt, i => setStatus(`Finding addresses… ${i + 1} of ${stops.length}`));
+    await geocodeStops(stops, startPt, (i, re) => setStatus(re ? `Double-checking ${stops[i].address}…` : `Finding addresses… ${i + 1} of ${stops.length}`));
     for (const s of stops) { // pins you dragged by hand win
       const prev = S.plan?.stops?.find(p => p.address === s.address && p.city === s.city && p.moved);
       if (prev) Object.assign(s, { lat: prev.lat, lng: prev.lng, approx: false, suspect: false, moved: true });
@@ -516,8 +516,9 @@ async function drawOverview() {
   if (!omap) { omap = L.map('omap', { zoomControl: false, attributionControl: true }); tiles().addTo(omap); }
   if (olayer) olayer.remove(); olayer = L.layerGroup().addTo(omap); omarkers = [];
   const pts = [P.startPt, ...P.order.map(i => P.stops[i]), ...(P.endPt ? [P.endPt] : [])];
-  L.marker([P.startPt.lat, P.startPt.lng], { icon: pinIcon('S', 's') }).addTo(olayer);
-  if (P.endPt) L.marker([P.endPt.lat, P.endPt.lng], { icon: pinIcon('E', 'e') }).addTo(olayer);
+  const fixEnd = (pt, m) => m.on('dragend', () => { const ll = m.getLatLng(); pt.lat = ll.lat; pt.lng = ll.lng; const mm = pt.label.match(/^(.*?),\s*(.*)$/); if (mm) S.geo2[gkey(mm[1], mm[2])] = { lat: ll.lat, lng: ll.lng, approx: false }; save(); setStatus('Pin moved. Tap Find the fastest order to re-optimise.'); });
+  fixEnd(P.startPt, L.marker([P.startPt.lat, P.startPt.lng], { icon: pinIcon('S', 's'), draggable: P.startPt.label !== 'My location' }).addTo(olayer));
+  if (P.endPt) fixEnd(P.endPt, L.marker([P.endPt.lat, P.endPt.lng], { icon: pinIcon('E', 'e'), draggable: true }).addTo(olayer));
   P.order.forEach((si, k) => {
     const s = P.stops[si];
     const m = L.marker([s.lat, s.lng], { icon: pinIcon(k + 1, s.approx && !s.moved ? 'approx' : ''), draggable: false }).addTo(olayer);
@@ -538,7 +539,7 @@ function show(view) {
   if (view === 'drive') startDrive(); else stopWatch();
 }
 $('#tabPlan').addEventListener('click', () => show('plan'));
-$('#tabDrive').addEventListener('click', () => { if (!S.plan) { setStatus('Plan a route first.', true); return; } show('drive'); });
+$('#tabDrive').addEventListener('click', () => { if (!S.plan) { setStatus('Plan a route first.', true); return; } say(' '); show('drive'); });
 $('#startDrive').addEventListener('click', () => { say('Starting route.'); show('drive'); });
 
 function say(t) { if (!S.voice || !window.speechSynthesis) return; try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(t); u.lang = 'en-US'; u.rate = 1.02; speechSynthesis.speak(u); } catch (e) {} }
@@ -648,9 +649,11 @@ function onPos(g) {
   // maneuvers
   let st = leg.steps[leg.i];
   if (st) {
-    const d = hav(pos, st.loc);
-    if (d < 25 && leg.i < leg.steps.length - 1) { leg.i++; st = leg.steps[leg.i]; }
+    const d = hav(pos, st.loc), nx = leg.steps[leg.i + 1];
+    const passed = nx && st.near && hav(pos, nx.loc) < hav(st.loc, nx.loc) && d > 30;
+    if ((d < 30 || passed) && leg.i < leg.steps.length - 1) { leg.i++; st = leg.steps[leg.i]; }
     else {
+      if (!st.mid && d < 1700 && d > 1100) { st.mid = true; say(`In 1 mile, ${st.text}`); }
       if (!st.far && d < 400 && d > 120) { st.far = true; say(`In ${fmtDist(d)}, ${st.text}`); }
       if (!st.near && d <= 90) { st.near = st.far = true; say(st.text); }
     }
@@ -668,7 +671,8 @@ function advance(statusVal) {
 $('#bDone').addEventListener('click', () => advance('done'));
 $('#bSkip').addEventListener('click', () => {
   const P = S.plan, si = P.order[S.cur]; if (si === undefined) return;
-  P.order.splice(S.cur, 1); P.order.push(si); P.status[si] = undefined; save(); // move to the end
+  if (S.cur === P.order.length - 1) { advance('skip'); say('Stop skipped.'); return; }
+  P.order.splice(S.cur, 1); P.order.push(si); delete P.status[si]; save(); // move to the end
   drawDriveMarkers(); renderSheet(); newLeg(); say('Stop moved to the end.');
 });
 $('#bBack').addEventListener('click', () => { if (S.cur > 0) { S.cur--; delete S.plan.status[S.plan.order[S.cur]]; save(); drawDriveMarkers(); renderSheet(); newLeg(); } });
@@ -678,7 +682,7 @@ $('#bReopt').addEventListener('click', async () => {
   try {
     const from = pos && Date.now() - pos.t < 60000 ? { lat: pos.lat, lng: pos.lng, label: 'Here' } : (S.cur ? P.stops[P.order[S.cur - 1]] : P.startPt);
     const r = await optimise(from, P.endPt, P.stops, rest);
-    P.order = P.order.slice(0, S.cur).concat(r.order); save();
+    P.order = P.order.slice(0, S.cur).concat(r.order); P.legs = P.legs.slice(0, S.cur).concat(r.legs); P.legDist = P.legDist.slice(0, S.cur).concat(r.legDist); save();
     const saved = Math.round((r.initialTravel - r.travel) / 60);
     say(saved > 0 ? `Re-optimised. Saves about ${saved} minutes.` : 'Your order is already the fastest.');
     drawDriveMarkers(); renderSheet(); newLeg();
