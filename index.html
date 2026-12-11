@@ -287,23 +287,55 @@ $('#shots').addEventListener('change', async e => {
 
 // ---------- geocoding + routing ----------
 let lastNomi = 0;
-async function nomi(q) {
+async function nomi(q, limit = 1) {
   const wait = 1100 - (Date.now() - lastNomi); if (wait > 0) await sleep(wait);
   lastNomi = Date.now();
-  const u = `${NOMI}?format=jsonv2&limit=1&countrycodes=us&viewbox=-75.3,40.9,-73.9,39.9&q=${encodeURIComponent(q)}`;
+  const u = `${NOMI}?format=jsonv2&limit=${limit}&countrycodes=us&viewbox=-75.3,40.9,-73.9,39.9&q=${encodeURIComponent(q)}`;
   const r = await fetch(u, { headers: { 'Accept-Language': 'en' } });
   if (!r.ok) throw new Error('lookup ' + r.status);
-  return (await r.json())[0];
+  return (await r.json()).map(x => ({ lat: +x.lat, lng: +x.lon, approx: !(x.addresstype === 'building' || x.type === 'house' || x.addresstype === 'house' || x.category === 'building') }));
 }
-async function geocode(address, city) {
-  const clean = address.replace(/\b(unit|apt|apartment|ste|suite|bldg|#)\s*[\w-]+/ig, '').replace(/\s+/g, ' ').trim();
-  const key = (clean + ', ' + city).toLowerCase();
-  if (S.geo[key]) return S.geo[key];
-  let r = null;
-  for (const q of [`${clean}, ${city}, NJ`, `${clean}, NJ`]) { r = await nomi(q); if (r) break; }
-  if (!r) return null;
-  const g = { lat: +r.lat, lng: +r.lon, approx: !(r.addresstype === 'building' || r.type === 'house' || r.addresstype === 'house' || r.category === 'building') };
-  S.geo[key] = g; save(); return g;
+const cleanAddr = a => a.replace(/\b(unit|apt|apartment|ste|suite|bldg|#)\s*[\w-]+/ig, '').replace(/\s+/g, ' ').trim();
+const gkey = (a, c) => (cleanAddr(a) + ', ' + c).toLowerCase();
+if (!S.geo2) { S.geo2 = {}; delete S.geo; }
+// candidates for "street, town"; town names like Belle Mead are often unknown to the map, so a street-only search is the backup
+async function cands(address, city) {
+  const clean = cleanAddr(address);
+  let c = await nomi(`${clean}, ${city}, NJ`, 5);
+  if (!c.length) c = await nomi(`${clean}, NJ`, 10);
+  return c;
+}
+async function geocode(address, city) { // single address (start / end)
+  const key = gkey(address, city);
+  if (S.geo2[key]) return S.geo2[key];
+  const c = await cands(address, city); if (!c.length) return null;
+  S.geo2[key] = c[0]; save(); return c[0];
+}
+// all stops at once: pick, for every stop, the match nearest the rest of the route
+async function geocodeStops(stops, anchor, onStep) {
+  const lists = [];
+  for (let i = 0; i < stops.length; i++) {
+    onStep(i);
+    const k = gkey(stops[i].address, stops[i].city);
+    lists.push(S.geo2[k] ? [S.geo2[k]] : await cands(stops[i].address, stops[i].city));
+  }
+  const firsts = lists.filter(l => l.length).map(l => l[0]);
+  const med = a => { const s = a.slice().sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
+  const center = firsts.length >= 3 ? { lat: med(firsts.map(p => p.lat)), lng: med(firsts.map(p => p.lng)) } : anchor;
+  for (let i = 0; i < stops.length; i++) {
+    const s = stops[i], k = gkey(s.address, s.city);
+    let best = lists[i].slice().sort((a, b) => hav(a, center) - hav(b, center))[0];
+    if (!best || hav(best, center) > 20000) {
+      const more = await nomi(`${cleanAddr(s.address)}, NJ`, 10);
+      const all = lists[i].concat(more).sort((a, b) => hav(a, center) - hav(b, center));
+      best = all[0];
+    }
+    if (!best) continue;
+    const far = hav(best, center) > 25000;
+    Object.assign(s, { lat: best.lat, lng: best.lng, approx: best.approx || far, suspect: far });
+    if (!far) { S.geo2[k] = best; }
+  }
+  save();
 }
 function getGPS(timeout = 10000) {
   return new Promise((res, rej) => navigator.geolocation ? navigator.geolocation.getCurrentPosition(p => res({ lat: p.coords.latitude, lng: p.coords.longitude }), rej, { enableHighAccuracy: true, timeout, maximumAge: 15000 }) : rej(new Error('no gps')));
@@ -423,14 +455,12 @@ $('#go').addEventListener('click', async () => {
     const startPt = await point($('#start').value.trim() || 'GPS');
     const endText = $('#end').value.trim();
     const endPt = endText ? await point(endText) : null;
-    const missing = [];
-    for (let i = 0; i < stops.length; i++) {
-      const s = stops[i];
-      setStatus(`Finding addresses… ${i + 1} of ${stops.length}`);
+    await geocodeStops(stops, startPt, i => setStatus(`Finding addresses… ${i + 1} of ${stops.length}`));
+    for (const s of stops) { // pins you dragged by hand win
       const prev = S.plan?.stops?.find(p => p.address === s.address && p.city === s.city && p.moved);
-      const g = prev ? prev : await geocode(s.address, s.city);
-      if (!g) missing.push(`${s.address}, ${s.city}`); else Object.assign(s, { lat: g.lat, lng: g.lng, approx: g.approx, moved: !!prev?.moved });
+      if (prev) Object.assign(s, { lat: prev.lat, lng: prev.lng, approx: false, suspect: false, moved: true });
     }
+    const missing = stops.filter(s => s.lat === undefined).map(s => `${s.address}, ${s.city}`);
     if (missing.length) throw new Error('Could not find: ' + missing.join('; ') + '. Fix the spelling or add the town, then try again.');
     const r = await optimise(startPt, endPt, stops, stops.map((_, i) => i));
     S.plan = { startPt, endPt, stops, ...r, svc: +$('#svc').value || 0, leave: $('#leave').value, status: {} };
@@ -466,7 +496,7 @@ function renderPlan() {
     const s = P.stops[si], eta = E.out[k];
     let dl = toMin(s.deadline); if (dl < lh * 60 + lm) dl += 1440; // deadline is tomorrow morning
     const st = s.deadline ? (eta <= dl ? `<span class="ok">by ${esc(s.deadline)}</span>` : `<span class="late">late for ${esc(s.deadline)}</span>`) : '';
-    li.push(`<li><div class="num">${k + 1}</div><div><div class="addr">${esc(s.address)}</div><div class="meta">${esc(s.city)} · ${s.pk || 1} pkg${st ? ' · ' + st : ''}${s.approx && !s.moved ? ' · <span class="warn">street only</span> <button class="fixpin" data-k="' + k + '">Fix pin</button>' : ''}</div></div><div class="eta">${clock(eta)}</div></li>`);
+    li.push(`<li><div class="num">${k + 1}</div><div><div class="addr">${esc(s.address)}</div><div class="meta">${esc(s.city)} · ${s.pk || 1} pkg${st ? ' · ' + st : ''}${s.suspect && !s.moved ? ' · <span class="late">location doubtful</span> <button class="fixpin" data-k="' + k + '">Fix pin</button>' : s.approx && !s.moved ? ' · <span class="warn">street only</span> <button class="fixpin" data-k="' + k + '">Fix pin</button>' : ''}</div></div><div class="eta">${clock(eta)}</div></li>`);
   });
   if (P.endPt) li.push(`<li><div class="num end">E</div><div><div class="addr">${esc(P.endPt.label)}</div><div class="meta">End</div></div><div class="eta">${clock(E.end)}</div></li>`);
   $('#list').innerHTML = li.join('');
