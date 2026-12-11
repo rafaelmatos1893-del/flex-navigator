@@ -85,6 +85,7 @@ ol.stops li{display:grid;grid-template-columns:40px minmax(0,1fr) auto;gap:10px;
 .prog{height:4px;border-radius:2px;background:var(--line);margin:-4px 0 12px;overflow:hidden}
 .prog i{display:block;height:100%;width:0;background:var(--go);transition:width .3s}
 .pk2{color:var(--amber);font-weight:800}
+.eta small.lateEta{color:var(--red)}
 .eta small{display:block;font-size:12px;font-weight:600;color:var(--dim);text-align:right}
 .acts{display:grid;grid-template-columns:2fr 1fr 1fr;gap:8px;margin-top:12px}
 .acts .done{background:var(--go);color:var(--goInk);border-color:var(--go);font-weight:800;font-size:18px}
@@ -166,8 +167,8 @@ Or tap Read screenshots and pick your Flex itinerary screenshots. Overlapping sc
 <main id="drive" hidden>
   <div id="dmap"></div>
   <div class="hud" id="hud" hidden><div id="arrow"></div><div><div class="d" id="hudD"></div><div class="t" id="hudT"></div></div></div>
-  <button class="fab" id="recenter" style="bottom:270px" aria-label="Follow me"><svg viewBox="0 0 24 24" fill="none" stroke="#eef2f7" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>
-  <button class="fab" id="voiceBtn" style="bottom:330px" aria-label="Voice on or off"></button>
+  <button class="fab" id="recenter" aria-label="Follow me"><svg viewBox="0 0 24 24" fill="none" stroke="#eef2f7" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>
+  <button class="fab" id="voiceBtn" aria-label="Voice on or off"></button>
   <div class="sheet" id="sheet">
     <div class="prog"><i id="dProg"></i></div>
     <div class="who"><div class="num" id="dNum">1</div><div><div class="big" id="dAddr"></div><div class="meta" id="dMeta"></div></div><div class="eta" id="dEta"></div></div>
@@ -294,14 +295,25 @@ $('#shots').addEventListener('change', async e => {
 });
 
 // ---------- geocoding + routing ----------
+// bad signal or a busy free map service: try up to 3 times before giving up
+async function getJSON(url, opts) {
+  let last;
+  for (let i = 0; i < 3; i++) {
+    try {
+      const r = await fetch(url, opts);
+      if (r.status === 429 || r.status >= 500) throw new Error('busy ' + r.status);
+      if (!r.ok) throw new Error('bad ' + r.status);
+      return await r.json();
+    } catch (e) { last = e; await sleep(1500 * (i + 1)); }
+  }
+  throw new Error(/busy/.test(last?.message) ? 'The free map service is busy. Wait a minute and try again.' : 'No connection to the map service. Check your signal and try again.');
+}
 let lastNomi = 0;
 async function nomi(q, limit = 1) {
   const wait = 1100 - (Date.now() - lastNomi); if (wait > 0) await sleep(wait);
   lastNomi = Date.now();
   const u = `${NOMI}?format=jsonv2&limit=${limit}&countrycodes=us&viewbox=-75.3,40.9,-73.9,39.9&q=${encodeURIComponent(q)}`;
-  const r = await fetch(u, { headers: { 'Accept-Language': 'en' } });
-  if (!r.ok) throw new Error('lookup ' + r.status);
-  return (await r.json()).map(x => ({ lat: +x.lat, lng: +x.lon, approx: !(x.addresstype === 'building' || x.type === 'house' || x.addresstype === 'house' || x.category === 'building') }));
+  return (await getJSON(u, { headers: { 'Accept-Language': 'en' } })).map(x => ({ lat: +x.lat, lng: +x.lon, approx: !(x.addresstype === 'building' || x.type === 'house' || x.addresstype === 'house' || x.category === 'building') }));
 }
 const cleanAddr = a => a.replace(/\b(unit|apt|apartment|ste|suite|bldg|#)\s*[\w-]+/ig, '').replace(/\s+/g, ' ').trim();
 const gkey = (a, c) => (cleanAddr(a) + ', ' + c).toLowerCase();
@@ -358,13 +370,11 @@ async function point(text) {
 }
 const lonlat = p => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`;
 async function table(pts) {
-  const r = await fetch(`${OSRM}/table/v1/driving/${pts.map(lonlat).join(';')}?annotations=duration,distance`);
-  const j = await r.json(); if (j.code !== 'Ok') throw new Error('Routing service: ' + (j.message || j.code));
+  const j = await getJSON(`${OSRM}/table/v1/driving/${pts.map(lonlat).join(';')}?annotations=duration,distance`); if (j.code !== 'Ok') throw new Error('Routing service: ' + (j.message || j.code));
   return j;
 }
 async function route(pts, steps) {
-  const r = await fetch(`${OSRM}/route/v1/driving/${pts.map(lonlat).join(';')}?overview=full&geometries=geojson&steps=${steps ? 'true' : 'false'}`);
-  const j = await r.json(); if (j.code !== 'Ok') throw new Error('Routing service: ' + (j.message || j.code));
+  const j = await getJSON(`${OSRM}/route/v1/driving/${pts.map(lonlat).join(';')}?overview=full&geometries=geojson&steps=${steps ? 'true' : 'false'}`); if (j.code !== 'Ok') throw new Error('Routing service: ' + (j.message || j.code));
   return j.routes[0];
 }
 
@@ -503,7 +513,7 @@ function renderPlan() {
   const li = [`<li><div class="num start">S</div><div><div class="addr">${esc(P.startPt.label)}</div><div class="meta">Start</div></div><div class="eta">${clock(lh * 60 + lm)}</div></li>`];
   P.order.forEach((si, k) => {
     const s = P.stops[si], eta = E.out[k];
-    let dl = toMin(s.deadline); if (dl < lh * 60 + lm) dl += 1440; // deadline is tomorrow morning
+    let dl = toMin(s.deadline); if (lh * 60 + lm - dl > 360) dl += 1440; // planning in the evening for tomorrow morning
     const st = s.deadline ? (eta <= dl ? `<span class="ok">by ${esc(s.deadline)}</span>` : `<span class="late">late for ${esc(s.deadline)}</span>`) : '';
     li.push(`<li><div class="num">${k + 1}</div><div><div class="addr">${esc(s.address)}</div><div class="meta">${esc(s.city)} · ${(s.pk || 1) > 1 ? `<span class="pk2">${s.pk} pkg</span>` : '1 pkg'}${st ? ' · ' + st : ''}${s.suspect && !s.moved ? ' · <span class="late">location doubtful</span> <button class="fixpin" data-k="' + k + '">Fix pin</button>' : s.approx && !s.moved ? ' · <span class="warn">street only</span> <button class="fixpin" data-k="' + k + '">Fix pin</button>' : ''}</div></div><div class="eta">${clock(eta)}</div></li>`);
   });
@@ -604,11 +614,13 @@ function startDrive() {
     dmap.on('dragstart', () => { follow = false; });
   }
   setTimeout(() => dmap.invalidateSize(), 50);
-  voiceIcon(); drawDriveMarkers(); renderSheet();
+  voiceIcon(); drawDriveMarkers(); renderSheet(); placeFabs();
   if (navigator.geolocation && watchId === null) watchId = navigator.geolocation.watchPosition(onPos, () => {}, { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 });
   try { navigator.wakeLock?.request('screen').then(w => wakeLock = w).catch(() => {}); } catch (e) {}
   newLeg();
 }
+const placeFabs = () => { const h = $('#sheet').offsetHeight; $('#recenter').style.bottom = h + 12 + 'px'; $('#voiceBtn').style.bottom = h + 72 + 'px'; };
+try { new ResizeObserver(placeFabs).observe($('#sheet')); } catch (e) {}
 function stopWatch() { if (watchId !== null) { navigator.geolocation.clearWatch(watchId); watchId = null; } try { wakeLock?.release(); } catch (e) {} }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !$('#drive').hidden) try { navigator.wakeLock?.request('screen').then(w => wakeLock = w).catch(() => {}); } catch (e) {} });
 
@@ -644,11 +656,13 @@ async function newLeg(fromPos) {
     leg = { coords, steps, i: Math.min(1, steps.length - 1), line: L.polyline(coords, { color: '#34d399', weight: 7, opacity: .95 }), dur: r.duration, dist: r.distance };
     leg.line.addTo(dlayer);
     const mins = Math.max(1, Math.round(r.duration / 60)), at = new Date(Date.now() + r.duration * 1000);
-    $('#dEta').innerHTML = `${mins} min<small>${at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</small>`;
+    let late = false;
+    if (tgt.deadline) { const dl = new Date(); const m = toMin(tgt.deadline); dl.setHours(Math.floor(m / 60), m % 60, 0, 0); if (Date.now() - dl > 6 * 3600e3) dl.setDate(dl.getDate() + 1); late = at > dl; }
+    $('#dEta').innerHTML = `${mins} min<small${late ? ' class="lateEta"' : ''}>${late ? 'late · ' : ''}${at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</small>`;
     if (follow && pos) dmap.setView([pos.lat, pos.lng], 17); else dmap.fitBounds(L.latLngBounds(coords), { padding: [40, 40] });
     updateHud(from);
     if (!fromPos) say(`Next stop: ${tgt.address}. ${fmtDist(r.distance)}. ${leg.steps[leg.i].text}.`);
-  } catch (e) { $('#hud').hidden = false; $('#arrow').innerHTML = ''; $('#hudD').textContent = 'No route'; $('#hudT').textContent = 'Check signal, or use Open in Waze.'; }
+  } catch (e) { if (leg?.line) leg.line.remove(); leg = null; $('#hud').hidden = false; $('#arrow').innerHTML = ''; $('#hudD').textContent = 'No route'; $('#hudT').textContent = 'Weak signal. Trying again… or use Open in Waze.'; }
 }
 function updateHud(p) {
   if (!leg) return; const st = leg.steps[leg.i]; if (!st) return;
@@ -660,7 +674,8 @@ function onPos(g) {
   if (!meMarker) meMarker = L.marker([pos.lat, pos.lng], { icon: L.divIcon({ className: '', html: '<div class="me"></div>', iconSize: [20, 20], iconAnchor: [10, 10] }), zIndexOffset: 2000 }).addTo(dmap);
   else meMarker.setLatLng([pos.lat, pos.lng]);
   if (follow) dmap.setView([pos.lat, pos.lng], Math.max(dmap.getZoom() || 17, 16), { animate: true });
-  const tgt = curTarget(); if (!tgt || !leg) return;
+  const tgt = curTarget(); if (!tgt) return;
+  if (!leg) { if (Date.now() - lastRoute > 15000) newLeg(pos); return; }
   // arrival
   const dT = hav(pos, tgt);
   if (dT < 45) { $('#sheet').classList.add('arrived'); if (arrivedSaid !== S.cur) { arrivedSaid = S.cur; say(tgt.end ? 'You have arrived. Route complete.' : `Arriving at ${tgt.address}. ${tgt.pk > 1 ? tgt.pk + ' packages.' : ''}`); } }
