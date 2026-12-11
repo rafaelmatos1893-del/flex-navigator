@@ -7,6 +7,10 @@
 <meta name="theme-color" content="#0b1220">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Flex Nav">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" href="icon.png">
+<link rel="manifest" href="manifest.json">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap" rel="stylesheet">
@@ -78,6 +82,10 @@ ol.stops li{display:grid;grid-template-columns:40px minmax(0,1fr) auto;gap:10px;
 .sheet .who{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:center}
 .sheet .big{font-size:20px;font-weight:800;line-height:1.2;overflow-wrap:anywhere}
 .sheet .num{width:44px;height:44px;font-size:18px}
+.prog{height:4px;border-radius:2px;background:var(--line);margin:-4px 0 12px;overflow:hidden}
+.prog i{display:block;height:100%;width:0;background:var(--go);transition:width .3s}
+.pk2{color:var(--amber);font-weight:800}
+.eta small{display:block;font-size:12px;font-weight:600;color:var(--dim);text-align:right}
 .acts{display:grid;grid-template-columns:2fr 1fr 1fr;gap:8px;margin-top:12px}
 .acts .done{background:var(--go);color:var(--goInk);border-color:var(--go);font-weight:800;font-size:18px}
 .acts2{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
@@ -161,6 +169,7 @@ Or tap Read screenshots and pick your Flex itinerary screenshots. Overlapping sc
   <button class="fab" id="recenter" style="bottom:270px" aria-label="Follow me"><svg viewBox="0 0 24 24" fill="none" stroke="#eef2f7" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>
   <button class="fab" id="voiceBtn" style="bottom:330px" aria-label="Voice on or off"></button>
   <div class="sheet" id="sheet">
+    <div class="prog"><i id="dProg"></i></div>
     <div class="who"><div class="num" id="dNum">1</div><div><div class="big" id="dAddr"></div><div class="meta" id="dMeta"></div></div><div class="eta" id="dEta"></div></div>
     <div class="acts">
       <button class="btn done" id="bDone">Delivered</button>
@@ -464,7 +473,7 @@ $('#go').addEventListener('click', async () => {
     if (missing.length) throw new Error('Could not find: ' + missing.join('; ') + '. Fix the spelling or add the town, then try again.');
     const r = await optimise(startPt, endPt, stops, stops.map((_, i) => i));
     S.plan = { startPt, endPt, stops, ...r, svc: +$('#svc').value || 0, leave: $('#leave').value, status: {} };
-    S.cur = 0; save();
+    S.cur = 0; save(); $('#startDrive').textContent = 'Start driving';
     setStatus(''); renderPlan();
     $('#result').scrollIntoView({ behavior: 'smooth' });
   } catch (err) { setStatus(err.message || String(err), true); }
@@ -496,7 +505,7 @@ function renderPlan() {
     const s = P.stops[si], eta = E.out[k];
     let dl = toMin(s.deadline); if (dl < lh * 60 + lm) dl += 1440; // deadline is tomorrow morning
     const st = s.deadline ? (eta <= dl ? `<span class="ok">by ${esc(s.deadline)}</span>` : `<span class="late">late for ${esc(s.deadline)}</span>`) : '';
-    li.push(`<li><div class="num">${k + 1}</div><div><div class="addr">${esc(s.address)}</div><div class="meta">${esc(s.city)} · ${s.pk || 1} pkg${st ? ' · ' + st : ''}${s.suspect && !s.moved ? ' · <span class="late">location doubtful</span> <button class="fixpin" data-k="' + k + '">Fix pin</button>' : s.approx && !s.moved ? ' · <span class="warn">street only</span> <button class="fixpin" data-k="' + k + '">Fix pin</button>' : ''}</div></div><div class="eta">${clock(eta)}</div></li>`);
+    li.push(`<li><div class="num">${k + 1}</div><div><div class="addr">${esc(s.address)}</div><div class="meta">${esc(s.city)} · ${(s.pk || 1) > 1 ? `<span class="pk2">${s.pk} pkg</span>` : '1 pkg'}${st ? ' · ' + st : ''}${s.suspect && !s.moved ? ' · <span class="late">location doubtful</span> <button class="fixpin" data-k="' + k + '">Fix pin</button>' : s.approx && !s.moved ? ' · <span class="warn">street only</span> <button class="fixpin" data-k="' + k + '">Fix pin</button>' : ''}</div></div><div class="eta">${clock(eta)}</div></li>`);
   });
   if (P.endPt) li.push(`<li><div class="num end">E</div><div><div class="addr">${esc(P.endPt.label)}</div><div class="meta">End</div></div><div class="eta">${clock(E.end)}</div></li>`);
   $('#list').innerHTML = li.join('');
@@ -542,7 +551,13 @@ $('#tabPlan').addEventListener('click', () => show('plan'));
 $('#tabDrive').addEventListener('click', () => { if (!S.plan) { setStatus('Plan a route first.', true); return; } say(' '); show('drive'); });
 $('#startDrive').addEventListener('click', () => { say('Starting route.'); show('drive'); });
 
-function say(t) { if (!S.voice || !window.speechSynthesis) return; try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(t); u.lang = 'en-US'; u.rate = 1.02; speechSynthesis.speak(u); } catch (e) {} }
+const ABBR = { dr: 'Drive', rd: 'Road', ct: 'Court', ave: 'Avenue', av: 'Avenue', st: 'Street', ln: 'Lane', blvd: 'Boulevard', pl: 'Place', cir: 'Circle', hwy: 'Highway', pkwy: 'Parkway', ter: 'Terrace', trl: 'Trail', sq: 'Square', ext: 'Extension' };
+const DIRS = { N: 'North', S: 'South', E: 'East', W: 'West' };
+// so the voice says "Woodland Drive", not "Woodland doctor"
+const speakable = t => t
+  .replace(/\b([NSEW])\.?(?= [A-Z0-9])/g, (m, d) => DIRS[d])
+  .replace(/\b(Dr|Rd|Ct|Ave|Av|St|Ln|Blvd|Pl|Cir|Hwy|Pkwy|Ter|Trl|Sq|Ext)\b/gi, (m, w) => ABBR[w.toLowerCase()]);
+function say(t) { if (!S.voice || !window.speechSynthesis) return; try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(speakable(t)); u.lang = 'en-US'; u.rate = 1.02; speechSynthesis.speak(u); } catch (e) {} }
 function voiceIcon() { $('#voiceBtn').innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="${S.voice ? '#34d399' : '#9fb0c8'}" stroke-width="2"><path d="M4 9v6h4l5 4V5L8 9z"/>${S.voice ? '<path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/>' : '<path d="M17 9l5 6M22 9l-5 6"/>'}</svg>`; }
 $('#voiceBtn').addEventListener('click', () => { S.voice = !S.voice; save(); voiceIcon(); if (S.voice) say('Voice on.'); else speechSynthesis?.cancel(); });
 $('#recenter').addEventListener('click', () => { follow = true; if (pos) dmap.setView([pos.lat, pos.lng], 17); });
@@ -606,10 +621,12 @@ function drawDriveMarkers() {
 function renderSheet() {
   const P = S.plan, s = curTarget();
   $('#sheet').classList.remove('arrived');
-  if (!s) { $('#dNum').textContent = '✓'; $('#dAddr').textContent = 'All stops done'; $('#dMeta').textContent = `${Object.values(P.status).filter(v => v === 'done').length} delivered`; $('#dEta').textContent = ''; $('#hud').hidden = true; return; }
+  if (!s) { $('#dProg').style.width = '100%'; $('#dNum').textContent = '✓'; $('#dAddr').textContent = 'All stops done'; $('#dMeta').textContent = `${Object.values(P.status).filter(v => v === 'done').length} delivered`; $('#dEta').textContent = ''; $('#hud').hidden = true; return; }
   $('#dNum').textContent = s.end ? 'E' : S.cur + 1;
   $('#dAddr').textContent = s.address;
-  $('#dMeta').textContent = s.end ? 'End of route' : `${s.city} · ${s.pk || 1} pkg${s.deadline ? ' · by ' + s.deadline : ''} · stop ${S.cur + 1} of ${P.order.length}`;
+  const doneN = Object.values(P.status).filter(Boolean).length;
+  $('#dProg').style.width = `${Math.round(100 * doneN / P.order.length)}%`;
+  $('#dMeta').innerHTML = s.end ? 'End of route' : `${esc(s.city)} · ${(s.pk || 1) > 1 ? `<span class="pk2">${s.pk} PACKAGES</span>` : '1 pkg'}${s.deadline ? ' · by ' + esc(s.deadline) : ''} · stop ${S.cur + 1} of ${P.order.length}`;
   $('#bDone').textContent = s.end ? 'Finish' : 'Delivered';
   $('#bWaze').href = `https://waze.com/ul?ll=${s.lat},${s.lng}&navigate=yes`;
   $('#bGmaps').href = `https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lng}&travelmode=driving`;
@@ -626,7 +643,8 @@ async function newLeg(fromPos) {
     if (leg?.line) leg.line.remove();
     leg = { coords, steps, i: Math.min(1, steps.length - 1), line: L.polyline(coords, { color: '#34d399', weight: 7, opacity: .95 }), dur: r.duration, dist: r.distance };
     leg.line.addTo(dlayer);
-    $('#dEta').textContent = `${Math.max(1, Math.round(r.duration / 60))} min`;
+    const mins = Math.max(1, Math.round(r.duration / 60)), at = new Date(Date.now() + r.duration * 1000);
+    $('#dEta').innerHTML = `${mins} min<small>${at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</small>`;
     if (follow && pos) dmap.setView([pos.lat, pos.lng], 17); else dmap.fitBounds(L.latLngBounds(coords), { padding: [40, 40] });
     updateHud(from);
     if (!fromPos) say(`Next stop: ${tgt.address}. ${fmtDist(r.distance)}. ${leg.steps[leg.i].text}.`);
@@ -668,14 +686,16 @@ function advance(statusVal) {
   P.status[si] = statusVal; S.cur++; save();
   drawDriveMarkers(); renderSheet(); newLeg();
 }
-$('#bDone').addEventListener('click', () => advance('done'));
-$('#bSkip').addEventListener('click', () => {
+let lastTap = 0;
+const guard = fn => () => { if (Date.now() - lastTap < 1500) return; lastTap = Date.now(); fn(); };
+$('#bDone').addEventListener('click', guard(() => advance('done')));
+$('#bSkip').addEventListener('click', guard(() => {
   const P = S.plan, si = P.order[S.cur]; if (si === undefined) return;
   if (S.cur === P.order.length - 1) { advance('skip'); say('Stop skipped.'); return; }
   P.order.splice(S.cur, 1); P.order.push(si); delete P.status[si]; save(); // move to the end
   drawDriveMarkers(); renderSheet(); newLeg(); say('Stop moved to the end.');
-});
-$('#bBack').addEventListener('click', () => { if (S.cur > 0) { S.cur--; delete S.plan.status[S.plan.order[S.cur]]; save(); drawDriveMarkers(); renderSheet(); newLeg(); } });
+}));
+$('#bBack').addEventListener('click', guard(() => { if (S.cur > 0) { S.cur--; delete S.plan.status[S.plan.order[S.cur]]; arrivedSaid = -1; save(); drawDriveMarkers(); renderSheet(); newLeg(); } }));
 $('#bReopt').addEventListener('click', async () => {
   const P = S.plan, rest = P.order.slice(S.cur); if (rest.length < 2) return;
   const b = $('#bReopt'); b.disabled = true; b.textContent = 'Optimising…';
@@ -691,7 +711,11 @@ $('#bReopt').addEventListener('click', async () => {
 });
 
 initForm();
-if (S.plan) renderPlan();
+if (S.plan) {
+  renderPlan();
+  const n = S.plan.order.length + (S.plan.endPt ? 1 : 0);
+  if (S.cur > 0 && S.cur < n) $('#startDrive').textContent = `Resume driving (stop ${Math.min(S.cur + 1, S.plan.order.length)} of ${S.plan.order.length})`;
+}
 }
 </script>
 </body>
