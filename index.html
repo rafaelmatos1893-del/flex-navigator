@@ -223,37 +223,47 @@ function normTime(t) {
   const m = t.match(/(\d{1,2})[:.](\d{2})\s*([ap])/i);
   return m ? `${+m[1]}:${m[2]} ${m[3].toUpperCase()}M` : '';
 }
-function parseStops(txt) {
+// reads Flex itinerary text, screenshot text or "12. addr, town | time | n pkg" lines.
+// input: a string, or lines with their height on the screenshot ({t, y}) so each card's position is known
+function parseStops(input) {
+  const items = typeof input === 'string' ? input.split(/\r?\n/).map((t, i) => ({ t, y: i * 100 })) : input;
   const out = [], seen = new Set();
-  let deadline = '', pending = null, last = null;
+  let deadline = '', pending = null, last = null, cardY = null, nextNum = null;
   const push = s => {
     s.address = s.address.replace(/\s+/g, ' ').trim();
     s.city = (s.city || '').replace(/\s+/g, ' ').trim();
     const k = (s.address + '|' + s.city).toLowerCase();
-    if (seen.has(k)) { last = out.find(o => (o.address + '|' + o.city).toLowerCase() === k); return; }
+    if (seen.has(k)) { last = out.find(o => (o.address + '|' + o.city).toLowerCase() === k); if (s.num != null && last.num == null) last.num = s.num; return; }
     seen.add(k); out.push(s); last = s;
   };
-  for (let raw of txt.split(/\r?\n/)) {
-    const line = raw.replace(/[|]{2,}/g, '|').trim();
+  for (const it of items) {
+    let line = String(it.t ?? '').replace(/[|]{2,}/g, '|').trim();
     if (!line) continue;
+    // "12. 60 Woodland Dr, ..." : Flex stop number in front of a typed line
+    let lineNum = null; const nm = line.match(/^(\d{1,3})[.)]\s+(?=\d)/); if (nm) { lineNum = +nm[1]; line = line.slice(nm[0].length); }
+    // a stop number on its own line ("(12)", "12") belongs to the next stop
+    const solo = line.match(/^[(\[]?\s*(\d{1,3})\s*[)\]]?$/); if (solo) { nextNum = +solo[1]; continue; }
     const T = '(\\d{1,2}[:.]\\d{2}\\s*[ap]\\.?\\s*m)';
     const ex = line.match(new RegExp('between\\s*' + T + '\\.?\\s*(?:and|to|-|–)\\s*' + T, 'i'))?.slice(1) || line.match(new RegExp('(?:expected\\s*by|deliver(?:ed)?\\s*by|^by)\\s*' + T, 'i'));
-    if (ex) { if (pending) { push(pending); pending = null; } deadline = normTime(ex[1]); continue; }
+    if (ex) { if (pending) { push(pending); pending = null; } deadline = normTime(ex[1]); cardY = it.y; continue; }
     const pk = line.match(/deliver\s+(\d+)\s+packages?/i);
     if (pk) { if (pending) { push(pending); pending = null; } if (last) last.pk = +pk[1]; continue; }
-    if (/^(next stop|current stop|itinerary|after you|#|[^a-z0-9]*$)/i.test(line) || /^\d{1,3}$/.test(line)) continue;
+    if (/^(next stop|current stop|itinerary|after you|#|[^a-z0-9]*$)/i.test(line)) continue;
     if (line.includes('|')) {
       const parts = line.split('|').map(p => p.trim());
       const [address, city = ''] = parts[0].split(/,(.+)/).map(p => (p || '').trim());
-      const s = {address, city, deadline: '', pk: 1};
-      for (const p of parts.slice(1)) { if (/\d[:.]\d{2}/.test(p)) s.deadline = normTime(p); else { const n = p.match(/(\d+)\s*(?:pkg|pk|pack|p\b)/i); if (n) s.pk = +n[1]; } }
-      if (/^\d/.test(address)) push(s);
+      const st = { address, city, deadline: '', pk: 1, num: lineNum ?? nextNum, cy: it.y };
+      for (const p of parts.slice(1)) { if (/\d[:.]\d{2}/.test(p)) st.deadline = normTime(p); else { const n = p.match(/(\d+)\s*(?:pkg|pk|pack|p\b)/i); if (n) st.pk = +n[1]; } }
+      if (/^\d/.test(address)) push(st);
+      nextNum = null; cardY = null;
       continue;
     }
     if (/^\d+[a-z]?\s+[a-z]/i.test(line) && !/(stop|expected|deliver|package|itinerary)/i.test(line)) {
       if (pending) push(pending);
-      if (line.includes(',')) { const [a, c] = line.split(/,(.+)/); pending = null; push({address: a, city: c, deadline, pk: 1}); }
-      else pending = {address: line, city: '', deadline, pk: 1};
+      const base = { deadline, pk: 1, num: lineNum ?? nextNum, cy: cardY ?? it.y };
+      if (line.includes(',')) { const [a, c] = line.split(/,(.+)/); pending = null; push({ ...base, address: a, city: c }); }
+      else pending = { ...base, address: line, city: '' };
+      nextNum = null; cardY = null;
       continue;
     }
     // a long street that wrapped onto a second line ("RIVER ROAD UNIT 5") belongs to the address, not the town
@@ -261,9 +271,58 @@ function parseStops(txt) {
     if (pending && /^[a-z][a-z .'-]+$/i.test(line)) { pending.city = line; push(pending); pending = null; continue; }
   }
   if (pending) push(pending);
-  return out.map(s => ({...s, address: titleCase(s.address), city: titleCase(s.city)}));
+  return out.map(s => ({ ...s, address: titleCase(s.address), city: titleCase(s.city) }));
 }
-const fmtLine = s => `${s.address}, ${s.city}${s.deadline ? ' | ' + s.deadline : ''} | ${s.pk || 1} pkg`;
+// One screenshot: find each card's Flex stop number. It sits in the blue pin level with "Expected by"
+// (or just above it on the "Next Stop" card). The reader sometimes gets it wrong ("(1)" for 11, "(149)" for 14),
+// but the cards on one screenshot are always consecutive stops, so the numbers that agree decide.
+function numberShot(lines, W, text) {
+  if (!lines?.length) return parseStops(text || '');
+  const nums = [], items = [];
+  // where the address column starts on this screenshot (the "Deliver 1 package" and "#" lines line up with it);
+  // the pin numbers sit to the left of it, house numbers inside it
+  const xs = lines.filter(l => /deliver\s+\d+\s+package|^\s*#/i.test(String(l.t || ''))).map(l => l.x).sort((a, b) => a - b);
+  const textX = xs.length ? xs[Math.floor(xs.length / 2)] : W * 0.16;
+  for (const l of lines) {
+    let t = String(l.t || '').replace(/\s+/g, ' ').trim(); if (!t) continue;
+    const m = l.x < textX - W * 0.03 && t.match(/^[(\[{|]?\s*(\d{1,3})\s*[)\]}|]?(?=\s|$)/);
+    if (m) { nums.push({ v: +m[1], y: l.y }); t = t.slice(m[0].length).trim(); if (!t) continue; }
+    items.push({ t, y: l.y });
+  }
+  const stops = parseStops(items).map(s => ({ ...s, num: null }));
+  const votes = new Map();
+  stops.forEach((s, j) => {
+    const n = nums.filter(x => x.y >= s.cy - 160 && x.y <= s.cy + 40).sort((a, b) => Math.abs(a.y - s.cy) - Math.abs(b.y - s.cy))[0];
+    if (n) votes.set(n.v - j, (votes.get(n.v - j) || 0) + 1);
+  });
+  const [first, agree] = [...votes].filter(([v]) => v >= 1).sort((a, b) => b[1] - a[1] || a[0] - b[0])[0] || [];
+  if (first) stops.forEach((s, j) => { s.num = first + j; s.votes = agree; });
+  return stops;
+}
+// the same stop read twice (overlapping screenshots, a card cut off at the bottom): keep one, the most complete
+function mergeStops(list) {
+  const out = [];
+  for (const s of list) {
+    const d = out.find(o => o.address.toLowerCase() === s.address.toLowerCase() && (!o.city || !s.city || o.city.toLowerCase() === s.city.toLowerCase()));
+    if (!d) { out.push({ ...s }); continue; }
+    if (!d.city && s.city) d.city = s.city;
+    if (!d.deadline && s.deadline) d.deadline = s.deadline;
+    if ((s.pk || 1) > (d.pk || 1)) d.pk = s.pk;
+    if (s.num != null && (d.num == null || (s.votes || 0) > (d.votes || 0))) { d.num = s.num; d.votes = s.votes; }
+  }
+  return out;
+}
+// Flex's order: by Flex stop number; a stop without one stays right after the stop above it
+function flexSort(list) {
+  let k = 0; const key = list.map(s => s.num != null ? (k = s.num) : (k += 0.001));
+  return list.map((s, i) => [s, key[i], i]).sort((a, b) => a[1] - b[1] || a[2] - b[2]).map(x => x[0]);
+}
+function missingNums(list) { // e.g. "6–9" when the screenshots skip stops 6 to 9
+  const n = [...new Set(list.map(s => s.num).filter(v => v != null))].sort((a, b) => a - b), gaps = [];
+  for (let i = 1; i < n.length; i++) if (n[i] - n[i - 1] > 1) gaps.push(n[i] - n[i - 1] === 2 ? `${n[i - 1] + 1}` : `${n[i - 1] + 1}–${n[i] - 1}`);
+  return { gaps, lo: n[0], hi: n[n.length - 1] };
+}
+const fmtLine = s => `${s.num != null ? s.num + '. ' : ''}${s.address}, ${s.city}${s.deadline ? ' | ' + s.deadline : ''} | ${s.pk || 1} pkg`;
 
 // ---------- screenshots -> text ----------
 let tessP = null;
@@ -296,19 +355,20 @@ $('#shots').addEventListener('change', async e => {
       corePath: 'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1',
       langPath: 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/4.0.0_best_int'
     });
-    let all = '';
+    const shots = [];
     for (let i = 0; i < files.length; i++) {
       msg.textContent = `Reading screenshot ${i + 1} of ${files.length}…`;
-      const { data } = await w.recognize(await prep(files[i]));
-      all += '\n' + data.text;
+      const c = await prep(files[i]), { data } = await w.recognize(c);
+      shots.push(numberShot((data.lines || []).map(l => ({ t: l.text, x: l.bbox.x0, y: l.bbox.y0 })), c.width, data.text));
     }
     await w.terminate();
     const old = !!(S.stopsDay && S.stopsDay !== today() && $('#stops').value.trim());
-    const found = parseStops(all), have = old ? [] : parseStops($('#stops').value);
-    const keys = new Set(have.map(s => (s.address + '|' + s.city).toLowerCase()));
-    const add = found.filter(s => !keys.has((s.address + '|' + s.city).toLowerCase()));
-    $('#stops').value = have.concat(add).map(fmtLine).join('\n');
-    msg.textContent = !found.length ? 'No stops found. Use screenshots of the Itinerary List screen.' : `${old ? 'Replaced the earlier stops. ' : ''}Added ${add.length} stops. Check them against the Flex app.`;
+    const found = mergeStops(shots.flat()), have = old ? [] : parseStops($('#stops').value);
+    const all = flexSort(mergeStops(have.concat(found)));
+    $('#stops').value = all.map(fmtLine).join('\n');
+    const { gaps, lo, hi } = missingNums(all), added = all.length - have.length;
+    msg.textContent = !found.length ? 'No stops found. Use screenshots of the Itinerary List screen.'
+      : `${old ? 'Replaced the earlier stops. ' : ''}Added ${added} stop${added === 1 ? '' : 's'}${lo != null ? ` (Flex stops ${lo}–${hi})` : ''}. ${gaps.length ? `Missing Flex stop${gaps.join().match(/[–,]/) ? 's' : ''} ${gaps.join(', ')}: add a screenshot of ${gaps.join().match(/[–,]/) ? 'them' : 'it'}. ` : ''}Check them against the Flex app.`;
     onStopsInput();
   } catch (err) { msg.textContent = 'Could not read the screenshots. Type or paste the stops instead.'; }
   e.target.value = '';
@@ -483,7 +543,7 @@ async function solve(D, rank, n, hasEnd, initial, onTick, budget = 4000) {
   return { order: bs, travel: travel(bs), tries, initialTravel: travel(initial) };
 }
 
-async function optimise(startPt, endPt, stops, idxs, keepFirst) {
+async function optimise(startPt, endPt, stops, idxs, flexOrder = idxs) {
   const pts = [startPt, ...idxs.map(i => stops[i])]; if (endPt) pts.push(endPt);
   setStatus('Getting driving times…');
   const t = await table(pts);
@@ -491,13 +551,13 @@ async function optimise(startPt, endPt, stops, idxs, keepFirst) {
   const times = [...new Set(idxs.map(i => toMin(stops[i].deadline)))].sort((a, b) => a - b);
   const rank = [-1, ...idxs.map(i => S.strict ? times.indexOf(toMin(stops[i].deadline)) : 0), 1e9];
   const n = idxs.length;
-  const init = Array.from({ length: n }, (_, i) => i + 1);
+  const init = flexOrder.map(i => idxs.indexOf(i) + 1); // Flex's own order: the starting point, and what we compare with
   const res = await solve(D, rank, n, !!endPt, init, (k, tr) => setStatus(`Tried ${k} orders… best so far ${Math.round(tr / 60)} min of driving`));
   const order = res.order.map(k => idxs[k - 1]);
   const seq = [0, ...res.order, ...(endPt ? [n + 1] : [])];
   const legs = [], legDist = [];
   for (let i = 0; i < seq.length - 1; i++) { legs.push(D[seq[i]][seq[i+1]]); legDist.push(t.distances ? t.distances[seq[i]][seq[i+1]] : 0); }
-  const fseq = [0, ...init, ...(endPt ? [n + 1] : [])], flex = { order: idxs.slice(), legs: [], legDist: [] };
+  const fseq = [0, ...init, ...(endPt ? [n + 1] : [])], flex = { order: flexOrder.slice(), legs: [], legDist: [] };
   for (let i = 0; i < fseq.length - 1; i++) { flex.legs.push(D[fseq[i]][fseq[i+1]]); flex.legDist.push(t.distances ? t.distances[fseq[i]][fseq[i+1]] : 0); }
   return { order, legs, legDist, tries: res.tries, travel: res.travel, initialTravel: res.initialTravel, flex };
 }
@@ -536,7 +596,8 @@ $('#go').addEventListener('click', async () => {
     }
     const missing = stops.filter(s => s.lat === undefined).map(s => `${s.address}, ${s.city}`);
     if (missing.length) throw new Error('Could not find: ' + missing.join('; ') + '. Fix the spelling or add the town, then try again.');
-    const r = await optimise(startPt, endPt, stops, stops.map((_, i) => i));
+    const idx = stops.map((_, i) => i), byNum = flexSort(idx.map(i => ({ ...stops[i], i }))).map(x => x.i);
+    const r = await optimise(startPt, endPt, stops, idx, byNum);
     S.plan = { startPt, endPt, stops, ...r, svc: +$('#svc').value || 0, leave: $('#leave').value, status: {} };
     S.plan.made = Date.now(); S.cur = 0; save(); resumeLabel();
     const rough = stops.filter(s => s.suspect && !s.moved).length;
@@ -580,7 +641,7 @@ function renderPlan() {
     const s = P.stops[si], eta = E.out[k];
     let dl = toMin(s.deadline); if (lh * 60 + lm - dl > 360) dl += 1440; // planning in the evening for tomorrow morning
     const st = s.deadline ? (eta <= dl ? `<span class="ok">by ${esc(s.deadline)}</span>` : `<span class="late">late for ${esc(s.deadline)}</span>`) : '';
-    li.push(`<li><div class="num">${k + 1}</div><div><div class="addr">${esc(s.address)}</div><div class="meta">${esc(s.city)} · ${(s.pk || 1) > 1 ? `<span class="pk2">${s.pk} pkg</span>` : '1 pkg'}${st ? ' · ' + st : ''}${s.moved ? '' : s.suspect ? ` · <span class="late">${s.where === 'town' ? 'not on the map: pin is the town centre, use Waze' : s.where === 'none' ? 'not found: use Waze' : 'location doubtful'}</span> <button class="fixpin" data-k="${k}">Fix pin</button>` : s.approx ? ` · <span class="warn">street only</span> <button class="fixpin" data-k="${k}">Fix pin</button>` : ''}</div></div><div class="eta">${clock(eta)}</div></li>`);
+    li.push(`<li><div class="num">${k + 1}</div><div><div class="addr">${esc(s.address)}</div><div class="meta">${s.num != null ? `Flex #${s.num} · ` : ''}${esc(s.city)} · ${(s.pk || 1) > 1 ? `<span class="pk2">${s.pk} pkg</span>` : '1 pkg'}${st ? ' · ' + st : ''}${s.moved ? '' : s.suspect ? ` · <span class="late">${s.where === 'town' ? 'not on the map: pin is the town centre, use Waze' : s.where === 'none' ? 'not found: use Waze' : 'location doubtful'}</span> <button class="fixpin" data-k="${k}">Fix pin</button>` : s.approx ? ` · <span class="warn">street only</span> <button class="fixpin" data-k="${k}">Fix pin</button>` : ''}</div></div><div class="eta">${clock(eta)}</div></li>`);
   });
   if (P.endPt) li.push(`<li><div class="num end">E</div><div><div class="addr">${esc(P.endPt.label)}</div><div class="meta">End</div></div><div class="eta">${clock(E.end)}</div></li>`);
   $('#list').innerHTML = li.join('');
@@ -622,7 +683,7 @@ async function drawOverview() {
   const fpts = [P.startPt, ...forder.map(i => P.stops[i]), ...(P.endPt ? [P.endPt] : [])];
   L.marker([P.startPt.lat, P.startPt.lng], { icon: pinIcon('S', 's'), interactive: false }).addTo(flayer);
   if (P.endPt) L.marker([P.endPt.lat, P.endPt.lng], { icon: pinIcon('E', 'e'), interactive: false }).addTo(flayer);
-  forder.forEach((si, k) => { const s = P.stops[si]; L.marker([s.lat, s.lng], { icon: pinIcon(k + 1, 'fx'), interactive: false }).addTo(flayer); });
+  forder.forEach((si, k) => { const s = P.stops[si]; L.marker([s.lat, s.lng], { icon: pinIcon(s.num ?? k + 1, 'fx'), interactive: false }).addTo(flayer); });
   const bounds = L.latLngBounds(pts.map(p => [p.lat, p.lng]));
   syncing = true; omap.fitBounds(bounds, { padding: [24, 24] }); fmap.fitBounds(bounds, { padding: [24, 24] }); syncing = false;
   setTimeout(() => { syncing = true; omap.invalidateSize(); fmap.invalidateSize(); syncing = false; }, 50);
@@ -744,7 +805,7 @@ function renderSheet() {
   $('#dAddr').textContent = s.address;
   const doneN = Object.values(P.status).filter(Boolean).length;
   $('#dProg').style.width = `${Math.round(100 * doneN / P.order.length)}%`;
-  $('#dMeta').innerHTML = s.end ? 'End of route' : `${esc(s.city)} · ${(s.pk || 1) > 1 ? `<span class="pk2">${s.pk} PACKAGES</span>` : '1 pkg'}${s.deadline ? ' · by ' + esc(s.deadline) : ''} · stop ${S.cur + 1} of ${P.order.length}`;
+  $('#dMeta').innerHTML = s.end ? 'End of route' : `${s.num != null ? `Flex #${s.num} · ` : ''}${esc(s.city)} · ${(s.pk || 1) > 1 ? `<span class="pk2">${s.pk} PACKAGES</span>` : '1 pkg'}${s.deadline ? ' · by ' + esc(s.deadline) : ''} · stop ${S.cur + 1} of ${P.order.length}`;
   $('#bDone').textContent = s.end ? 'Finish' : 'Delivered';
   const rough = !s.end && s.approx && !s.moved, q = encodeURIComponent(`${cleanAddr(s.address)}, ${s.city}, NJ`);
   $('#bWaze').href = rough ? `https://waze.com/ul?q=${q}&navigate=yes` : `https://waze.com/ul?ll=${s.lat},${s.lng}&navigate=yes`;
