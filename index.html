@@ -114,6 +114,7 @@ ol.stops li{display:grid;grid-template-columns:40px minmax(0,1fr) auto;gap:10px;
 .leaflet-control-attribution{background:#0b1220cc!important;color:#9fb0c8!important}
 .leaflet-control-attribution a{color:#9fb0c8!important}
 .note{font-size:13px;color:var(--dim);margin-top:10px}
+.ver{font-size:12px;color:var(--dim);text-align:center;margin:8px 0 0}
 @media(max-width:420px){.row{grid-template-columns:minmax(0,1fr)}}
 </style>
 </head>
@@ -173,6 +174,7 @@ Or tap Read screenshots and pick your Flex itinerary screenshots. Overlapping sc
     <button class="btn primary" id="startDrive">Start driving</button>
     <p class="note">Check the green S (start) and blue E (end) pins are in the right place; you can drag them. Orange dashed pins were only found at street level: tap "Fix pin", drag it to the right house, then find the fastest order again.</p>
   </section>
+  <p class="ver" id="ver"></p>
 </main>
 
 <main id="drive" hidden>
@@ -204,6 +206,8 @@ const $ = s => document.querySelector(s);
 const OSRM = 'https://router.project-osrm.org';
 const NOMI = 'https://nominatim.openstreetmap.org/search';
 const KEY = 'flexnav.v1';
+const VERSION = 'Dec 12, 5:05 AM (stop numbers)';
+$('#ver').textContent = 'Flex Navigator · version ' + VERSION;
 
 // ---------- state ----------
 const DEF = {start:'6 Farrington Blvd, Monroe Township, NJ 08831', end:'213 Carnegie Center, Princeton, NJ 08540', svc:1.5, strict:true, stopsText:'', leave:'', plan:null, cur:0, voice:true, geo:{}};
@@ -277,7 +281,7 @@ function parseStops(input) {
 // (or just above it on the "Next Stop" card). The reader sometimes gets it wrong ("(1)" for 11, "(149)" for 14),
 // but the cards on one screenshot are always consecutive stops, so the numbers that agree decide.
 function numberShot(lines, W, text) {
-  if (!lines?.length) return parseStops(text || '');
+  if (!lines?.length) return { stops: parseStops(text || '').map(x => ({ ...x, num: null })), votes: new Map() };
   const nums = [], items = [];
   // where the address column starts on this screenshot (the "Deliver 1 package" and "#" lines line up with it);
   // the pin numbers sit to the left of it, house numbers inside it
@@ -289,15 +293,30 @@ function numberShot(lines, W, text) {
     if (m) { nums.push({ v: +m[1], y: l.y }); t = t.slice(m[0].length).trim(); if (!t) continue; }
     items.push({ t, y: l.y });
   }
-  const stops = parseStops(items).map(s => ({ ...s, num: null }));
-  const votes = new Map();
-  stops.forEach((s, j) => {
-    const n = nums.filter(x => x.y >= s.cy - 160 && x.y <= s.cy + 40).sort((a, b) => Math.abs(a.y - s.cy) - Math.abs(b.y - s.cy))[0];
+  const stops = parseStops(items).map(x => ({ ...x, num: null }));
+  const votes = new Map(); // "the first card on this screenshot is stop N", one vote per pin read
+  stops.forEach((x, j) => {
+    const n = nums.filter(q => q.y >= x.cy - 160 && q.y <= x.cy + 40).sort((a, b) => Math.abs(a.y - x.cy) - Math.abs(b.y - x.cy))[0];
     if (n) votes.set(n.v - j, (votes.get(n.v - j) || 0) + 1);
   });
-  const [first, agree] = [...votes].filter(([v]) => v >= 1).sort((a, b) => b[1] - a[1] || a[0] - b[0])[0] || [];
-  if (first) stops.forEach((s, j) => { s.num = first + j; s.votes = agree; });
-  return stops;
+  return { stops, votes };
+}
+const sameStop = (a, b) => a.address.toLowerCase() === b.address.toLowerCase() && (!a.city || !b.city || a.city.toLowerCase() === b.city.toLowerCase());
+// Number every screenshot. Cards on one screenshot are consecutive stops, so the pin numbers that agree win
+// over a misread one; and a stop seen on two screenshots ties their numbering together, which also numbers
+// a screenshot whose pins couldn't be read at all.
+function numberAll(shots) {
+  const pick = v => [...v].filter(([f]) => f >= 1).sort((a, b) => b[1] - a[1] || a[0] - b[0])[0];
+  shots.forEach(sh => { const b = pick(sh.votes); sh.first = b?.[0]; sh.agree = b?.[1] || 0; });
+  for (let round = 0; round < 3; round++) shots.forEach((sh, a) => {
+    const v = new Map(sh.votes);
+    shots.forEach((o, b) => {
+      if (a === b || o.first == null || o.agree < 2) return;
+      o.stops.forEach((os, oj) => { const j = sh.stops.findIndex(x => sameStop(x, os)); if (j >= 0) { const f = o.first + oj - j; v.set(f, (v.get(f) || 0) + 2); } });
+    });
+    const b2 = pick(v); if (b2 && b2[1] > sh.agree) { sh.first = b2[0]; sh.agree = b2[1]; }
+  });
+  return shots.map(sh => sh.stops.map((x, j) => sh.first != null ? { ...x, num: sh.first + j, votes: sh.agree } : x));
 }
 // the same stop read twice (overlapping screenshots, a card cut off at the bottom): keep one, the most complete
 function mergeStops(list) {
@@ -363,12 +382,14 @@ $('#shots').addEventListener('change', async e => {
     }
     await w.terminate();
     const old = !!(S.stopsDay && S.stopsDay !== today() && $('#stops').value.trim());
-    const found = mergeStops(shots.flat()), have = old ? [] : parseStops($('#stops').value);
-    const all = flexSort(mergeStops(have.concat(found)));
+    const found = mergeStops(numberAll(shots).flat()), have = old ? [] : parseStops($('#stops').value);
+    const merged = mergeStops(have.concat(found)), noNum = merged.filter(x => x.num == null);
+    // stops whose Flex number couldn't be read go last, where you can see them, not at a random place
+    const all = noNum.length && noNum.length < merged.length ? flexSort(merged.filter(x => x.num != null)).concat(noNum) : flexSort(merged);
     $('#stops').value = all.map(fmtLine).join('\n');
     const { gaps, lo, hi } = missingNums(all), added = all.length - have.length;
     msg.textContent = !found.length ? 'No stops found. Use screenshots of the Itinerary List screen.'
-      : `${old ? 'Replaced the earlier stops. ' : ''}Added ${added} stop${added === 1 ? '' : 's'}${lo != null ? ` (Flex stops ${lo}–${hi})` : ''}. ${gaps.length ? `Missing Flex stop${gaps.join().match(/[–,]/) ? 's' : ''} ${gaps.join(', ')}: add a screenshot of ${gaps.join().match(/[–,]/) ? 'them' : 'it'}. ` : ''}Check them against the Flex app.`;
+      : `${old ? 'Replaced the earlier stops. ' : ''}Added ${added} stop${added === 1 ? '' : 's'}${lo != null ? ` (Flex stops ${lo}–${hi})` : ''}. ${gaps.length ? `Missing Flex stop${gaps.join().match(/[–,]/) ? 's' : ''} ${gaps.join(', ')}: add a screenshot of ${gaps.join().match(/[–,]/) ? 'them' : 'it'}. ` : ''}${noNum.length && noNum.length < all.length ? `${noNum.length} stop${noNum.length > 1 ? 's have' : ' has'} no Flex number (at the end of the list): put ${noNum.length > 1 ? 'them' : 'it'} in place or add the number in front, like "14. ". ` : ''}Check them against the Flex app.`;
     onStopsInput();
   } catch (err) { msg.textContent = 'Could not read the screenshots. Type or paste the stops instead.'; }
   e.target.value = '';
@@ -914,7 +935,12 @@ if (S.plan) {
   }
 }
 // keep the app working when the signal is weak (the route itself still needs signal)
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
+  // a new version took over: reload once so you're on it (your stops and progress are kept)
+  let had = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !sessionStorage.getItem('fnReloaded')) { sessionStorage.setItem('fnReloaded', '1'); location.reload(); } had = true; });
+}
 }
 </script>
 </body>

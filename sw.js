@@ -1,6 +1,6 @@
 // Flex Navigator offline helper: keeps the app itself (page, map library, fonts, screenshot reader)
 // so it still opens with a weak signal. Address lookups, routes and map tiles are never stored here.
-const CACHE = 'flexnav-v1';
+const CACHE = 'flexnav-v2';
 const SHELL = ['./', './index.html', './icon.png', './manifest.json'];
 self.addEventListener('install', e => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).catch(() => {})); });
 self.addEventListener('activate', e => e.waitUntil((async () => {
@@ -16,7 +16,9 @@ self.addEventListener('fetch', e => {
     e.respondWith((async () => {
       const c = await caches.open(CACHE);
       try {
-        const r = await Promise.race([fetch(req), new Promise((_, rej) => setTimeout(() => rej(new Error('slow')), 4000))]);
+        // always ask GitHub for the newest copy (never the browser's 10-minute copy), so updates show up right away
+        const fresh = req.mode === 'navigate' ? fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' }) : fetch(req, { cache: 'no-cache' });
+        const r = await Promise.race([fresh, new Promise((_, rej) => setTimeout(() => rej(new Error('slow')), 4000))]);
         if (r.ok) c.put(req, r.clone());
         return r;
       } catch (err) {
