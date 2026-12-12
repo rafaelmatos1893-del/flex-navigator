@@ -325,22 +325,49 @@ async function nomi(q, limit = 1) {
   const u = `${NOMI}?format=jsonv2&limit=${limit}&countrycodes=us&viewbox=-75.3,40.9,-73.9,39.9&q=${encodeURIComponent(q)}`;
   return (await getJSON(u, { headers: { 'Accept-Language': 'en' } })).map(x => ({ lat: +x.lat, lng: +x.lon, approx: !(x.addresstype === 'building' || x.type === 'house' || x.addresstype === 'house' || x.category === 'building') }));
 }
-const cleanAddr = a => a.replace(/\b(unit|apt|apartment|ste|suite|bldg|#)\s*[\w-]+/ig, '').replace(/\s+/g, ' ').trim();
-const gkey = (a, c) => (cleanAddr(a) + ', ' + c).toLowerCase();
+// cache key: unchanged from earlier versions so remembered pins keep working
+const keyAddr = a => a.replace(/\b(unit|apt|apartment|ste|suite|bldg|#)\s*[\w-]+/ig, '').replace(/\s+/g, ' ').trim();
+const gkey = (a, c) => (keyAddr(a) + ', ' + c).toLowerCase();
+// what we ask the map for: drop apartment / floor / door details the free map doesn't know, spell out the street type
+const SUF = 'st|street|rd|road|ave|av|avenue|dr|drive|ln|lane|ct|court|pl|place|blvd|boulevard|way|ter|terrace|cir|circle|gdns|gardens|gdn|garden|pkwy|parkway|hwy|highway|sq|square|trl|trail|path|run|pike|plz|plaza|row|walk|loop|aly|alley|grn|green|hl|hill|hts|heights|mnr|manor|est|ests|estates|vlg|village|pt|point|crk|creek|xing|crossing|ext|cres|crescent|ctr|center|park';
+const EXPAND = { gdns: 'Gardens', gdn: 'Garden', hts: 'Heights', mnr: 'Manor', vlg: 'Village', ests: 'Estates', est: 'Estates', ter: 'Terrace', pkwy: 'Parkway', hwy: 'Highway', pl: 'Place', cir: 'Circle', ln: 'Lane', ct: 'Court', blvd: 'Boulevard', trl: 'Trail', plz: 'Plaza', sq: 'Square', aly: 'Alley', grn: 'Green', hl: 'Hill', crk: 'Creek', xing: 'Crossing', cres: 'Crescent', ctr: 'Center', st: 'Street', rd: 'Road', ave: 'Avenue', av: 'Avenue', dr: 'Drive' };
+const TAIL = new RegExp('^(\\d+[a-z]?(?:-\\d+)?\\s+.*?\\b(?:' + SUF + ')\\.?)\\s+([a-z]?\\d+[a-z]?|[a-df-mo-rt-vx-z])$', 'i');
+function cleanAddr(a) {
+  let s = a.replace(/#\s*[\w-]+/g, ' ')
+    .replace(/\b(unit|apt|apartment|ste|suite|bldg|building|rm|room)\s*[\w-]+/ig, ' ')
+    .replace(/\b(lot|trlr|spc|space)\s*\d+\w*/ig, ' ')
+    .replace(/\b\d+(st|nd|rd|th)\s+(fl|flr|floor)\b/ig, ' ')
+    .replace(/\b(fl|flr|floor)\s*\d+\w*/ig, ' ')
+    .replace(/\s+/g, ' ').trim();
+  for (let i = 0; i < 3; i++) s = s.replace(/\s+(basement|bsmt|upper|lower|rear|front|side|top|ground|left|right)(\s+(fl|flr|floor|level|unit|apt|door|entrance))?$/i, '');
+  const m = s.match(TAIL); if (m) s = m[1];              // "1 Woodside Gdns B69" -> "1 Woodside Gdns"
+  return s.replace(/\b([a-z]+)\.?$/i, (w, x) => EXPAND[x.toLowerCase()] || w); // "...Gdns" -> "...Gardens"
+}
+const nearest = (list, c) => list.slice().sort((a, b) => hav(a, c) - hav(b, c))[0];
+async function townPt(city, center) {
+  if (!city) return null;
+  const k = 'town:' + city.toLowerCase();
+  if (S.geo2[k]) return S.geo2[k];
+  const b = nearest(await nomi(`${city}, NJ`, 3), center);
+  if (b && hav(b, center) < 40000) { cachePut(k, { lat: b.lat, lng: b.lng }); return b; }
+  return null;
+}
+// an address the free map doesn't know still gets a spot (its street, else its town), flagged, so the route never stops
+async function fallback(s, center, T) {
+  const street = cleanAddr(s.address).replace(/^\d+[a-z]?(?:-\d+)?\s+/i, '');
+  if (street && s.city) { const b = nearest(await nomi(`${street}, ${s.city}, NJ`, 5), T || center); if (b && (T ? hav(b, T) <= 6000 : hav(b, center) < 25000)) return { lat: b.lat, lng: b.lng, where: 'street' }; }
+  if (T) return { lat: T.lat, lng: T.lng, where: 'town' };
+  return center ? { lat: center.lat, lng: center.lng, where: 'none' } : null;
+}
 if (!S.geo2) { S.geo2 = {}; delete S.geo; }
 // remembered address lookups: newest 1500 only, so storage never fills up
 function cachePut(k, v) { delete S.geo2[k]; S.geo2[k] = v; const ks = Object.keys(S.geo2); if (ks.length > 1500) for (const x of ks.slice(0, ks.length - 1500)) delete S.geo2[x]; }
 // candidates for "street, town"; town names like Belle Mead are often unknown to the map, so a street-only search is the backup
-async function cands(address, city) {
-  const clean = cleanAddr(address);
-  let c = await nomi(city ? `${clean}, ${city}, NJ` : `${clean}, NJ`, 5);
-  if (!c.length) c = await nomi(`${clean}, NJ`, 10);
-  return c;
-}
+async function cands(address, city) { return nomi(city ? `${cleanAddr(address)}, ${city}, NJ` : `${cleanAddr(address)}, NJ`, 5); }
 async function geocode(address, city) { // single address (start / end)
   const key = gkey(address, city);
   if (S.geo2[key]) return S.geo2[key];
-  const c = await cands(address, city); if (!c.length) return null;
+  let c = await cands(address, city); if (!c.length) c = await nomi(`${cleanAddr(address)}, NJ`, 10); if (!c.length) return null;
   cachePut(key, c[0]); save(); return c[0];
 }
 // all stops at once: pick, for every stop, the match nearest the rest of the route
@@ -356,17 +383,22 @@ async function geocodeStops(stops, anchor, onStep) {
   const center = firsts.length >= 3 ? { lat: med(firsts.map(p => p.lat)), lng: med(firsts.map(p => p.lng)) } : anchor;
   for (let i = 0; i < stops.length; i++) {
     const s = stops[i], k = gkey(s.address, s.city);
-    let best = lists[i].slice().sort((a, b) => hav(a, center) - hav(b, center))[0];
+    let best = nearest(lists[i], center), T = null;
     if (!best || hav(best, center) > 20000) {
+      // try without the town, but only trust a match that lies inside this stop's own town
       onStep(i, true);
-      const more = await nomi(`${cleanAddr(s.address)}, NJ`, 10);
-      const all = lists[i].concat(more).sort((a, b) => hav(a, center) - hav(b, center));
-      best = all[0];
+      T = await townPt(s.city, center);
+      const loose = await nomi(`${cleanAddr(s.address)}, NJ`, 10), near = nearest(loose, T || center);
+      // within 2.5 km of the town: trust it; up to 6 km: keep it but mark it "street only" (Waze searches the address there)
+      best = near && (T ? hav(near, T) <= 6000 : hav(near, center) <= 20000) ? { ...near, approx: near.approx || !T || hav(near, T) > 2500 } : null;
     }
-    if (!best) continue;
-    const far = hav(best, center) > 25000;
-    Object.assign(s, { lat: best.lat, lng: best.lng, approx: best.approx || far, suspect: far });
-    if (!far) cachePut(k, best);
+    if (best) {
+      Object.assign(s, { lat: best.lat, lng: best.lng, approx: !!best.approx, suspect: false, where: best.approx ? 'street' : 'house' });
+      cachePut(k, { lat: best.lat, lng: best.lng, approx: !!best.approx });
+      continue;
+    }
+    const fb = await fallback(s, center, T); if (!fb) continue;
+    Object.assign(s, { lat: fb.lat, lng: fb.lng, approx: true, suspect: fb.where !== 'street', where: fb.where }); // not remembered: tried fresh next time
   }
   save();
 }
@@ -488,14 +520,15 @@ $('#go').addEventListener('click', async () => {
     await geocodeStops(stops, startPt, (i, re) => setStatus(re ? `Double-checking ${stops[i].address}…` : `Finding addresses… ${i + 1} of ${stops.length}`));
     for (const s of stops) { // pins you dragged by hand win
       const prev = S.plan?.stops?.find(p => p.address === s.address && p.city === s.city && p.moved);
-      if (prev) Object.assign(s, { lat: prev.lat, lng: prev.lng, approx: false, suspect: false, moved: true });
+      if (prev) Object.assign(s, { lat: prev.lat, lng: prev.lng, approx: false, suspect: false, moved: true, where: 'house' });
     }
     const missing = stops.filter(s => s.lat === undefined).map(s => `${s.address}, ${s.city}`);
     if (missing.length) throw new Error('Could not find: ' + missing.join('; ') + '. Fix the spelling or add the town, then try again.');
     const r = await optimise(startPt, endPt, stops, stops.map((_, i) => i));
     S.plan = { startPt, endPt, stops, ...r, svc: +$('#svc').value || 0, leave: $('#leave').value, status: {} };
     S.plan.made = Date.now(); S.cur = 0; save(); resumeLabel();
-    setStatus(''); renderPlan();
+    const rough = stops.filter(s => s.suspect && !s.moved).length;
+    setStatus(rough ? `${rough} address${rough > 1 ? 'es aren\'t' : ' isn\'t'} on the free map (red below). The route still works: at ${rough > 1 ? 'those stops' : 'that stop'}, tap Open in Waze to find the house.` : ''); renderPlan();
     $('#result').scrollIntoView({ behavior: 'smooth' });
   } catch (err) { setStatus(err.message || String(err), true); }
   btn.disabled = false;
@@ -526,7 +559,7 @@ function renderPlan() {
     const s = P.stops[si], eta = E.out[k];
     let dl = toMin(s.deadline); if (lh * 60 + lm - dl > 360) dl += 1440; // planning in the evening for tomorrow morning
     const st = s.deadline ? (eta <= dl ? `<span class="ok">by ${esc(s.deadline)}</span>` : `<span class="late">late for ${esc(s.deadline)}</span>`) : '';
-    li.push(`<li><div class="num">${k + 1}</div><div><div class="addr">${esc(s.address)}</div><div class="meta">${esc(s.city)} · ${(s.pk || 1) > 1 ? `<span class="pk2">${s.pk} pkg</span>` : '1 pkg'}${st ? ' · ' + st : ''}${s.suspect && !s.moved ? ' · <span class="late">location doubtful</span> <button class="fixpin" data-k="' + k + '">Fix pin</button>' : s.approx && !s.moved ? ' · <span class="warn">street only</span> <button class="fixpin" data-k="' + k + '">Fix pin</button>' : ''}</div></div><div class="eta">${clock(eta)}</div></li>`);
+    li.push(`<li><div class="num">${k + 1}</div><div><div class="addr">${esc(s.address)}</div><div class="meta">${esc(s.city)} · ${(s.pk || 1) > 1 ? `<span class="pk2">${s.pk} pkg</span>` : '1 pkg'}${st ? ' · ' + st : ''}${s.moved ? '' : s.suspect ? ` · <span class="late">${s.where === 'town' ? 'not on the map: pin is the town centre, use Waze' : s.where === 'none' ? 'not found: use Waze' : 'location doubtful'}</span> <button class="fixpin" data-k="${k}">Fix pin</button>` : s.approx ? ` · <span class="warn">street only</span> <button class="fixpin" data-k="${k}">Fix pin</button>` : ''}</div></div><div class="eta">${clock(eta)}</div></li>`);
   });
   if (P.endPt) li.push(`<li><div class="num end">E</div><div><div class="addr">${esc(P.endPt.label)}</div><div class="meta">End</div></div><div class="eta">${clock(E.end)}</div></li>`);
   $('#list').innerHTML = li.join('');
@@ -674,11 +707,20 @@ function renderSheet() {
   $('#dProg').style.width = `${Math.round(100 * doneN / P.order.length)}%`;
   $('#dMeta').innerHTML = s.end ? 'End of route' : `${esc(s.city)} · ${(s.pk || 1) > 1 ? `<span class="pk2">${s.pk} PACKAGES</span>` : '1 pkg'}${s.deadline ? ' · by ' + esc(s.deadline) : ''} · stop ${S.cur + 1} of ${P.order.length}`;
   $('#bDone').textContent = s.end ? 'Finish' : 'Delivered';
-  $('#bWaze').href = `https://waze.com/ul?ll=${s.lat},${s.lng}&navigate=yes`;
-  $('#bGmaps').href = `https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lng}&travelmode=driving`;
+  const rough = !s.end && s.approx && !s.moved, q = encodeURIComponent(`${cleanAddr(s.address)}, ${s.city}, NJ`);
+  $('#bWaze').href = rough ? `https://waze.com/ul?q=${q}&navigate=yes` : `https://waze.com/ul?ll=${s.lat},${s.lng}&navigate=yes`;
+  $('#bGmaps').href = rough ? `https://www.google.com/maps/dir/?api=1&destination=${q}&travelmode=driving` : `https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lng}&travelmode=driving`;
+  if (!s.end && s.suspect && !s.moved) notice('This address isn\'t on the free map. Tap Open in Waze to find the house, then tap Delivered here.');
+  else if (/free map/.test($('#notice').textContent)) notice('');
 }
 async function newLeg(fromPos) {
   const P = S.plan, tgt = curTarget(); if (!tgt) { leg = null; return; }
+  if (!tgt.end && tgt.suspect && !tgt.moved) { // no turn-by-turn to a guessed spot
+    if (leg?.line) leg.line.remove(); leg = null; lastRoute = Date.now();
+    $('#hud').hidden = true; $('#dEta').textContent = '';
+    if (!fromPos) say(`Next stop: ${tgt.address}. This one is not on the map. Use Waze.`);
+    return;
+  }
   const prev = S.cur === 0 ? P.startPt : P.stops[P.order[S.cur - 1]];
   const from = fromPos || (pos && Date.now() - pos.t < 60000 ? pos : prev);
   lastRoute = Date.now(); offCount = 0;
