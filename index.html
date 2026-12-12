@@ -206,7 +206,7 @@ const $ = s => document.querySelector(s);
 const OSRM = 'https://router.project-osrm.org';
 const NOMI = 'https://nominatim.openstreetmap.org/search';
 const KEY = 'flexnav.v1';
-const VERSION = 'Dec 12, 5:05 AM (stop numbers)';
+const VERSION = 'Dec 12, 5:20 AM (stop numbers v2)';
 $('#ver').textContent = 'Flex Navigator · version ' + VERSION;
 
 // ---------- state ----------
@@ -232,7 +232,7 @@ function normTime(t) {
 function parseStops(input) {
   const items = typeof input === 'string' ? input.split(/\r?\n/).map((t, i) => ({ t, y: i * 100 })) : input;
   const out = [], seen = new Set();
-  let deadline = '', pending = null, last = null, cardY = null, nextNum = null;
+  let deadline = '', pending = null, last = null, cardY = null, nextNum = null, card = -1; // card: which "Expected by" card on the screenshot
   const push = s => {
     s.address = s.address.replace(/\s+/g, ' ').trim();
     s.city = (s.city || '').replace(/\s+/g, ' ').trim();
@@ -249,22 +249,24 @@ function parseStops(input) {
     const solo = line.match(/^[(\[]?\s*(\d{1,3})\s*[)\]]?$/); if (solo) { nextNum = +solo[1]; continue; }
     const T = '(\\d{1,2}[:.]\\d{2}\\s*[ap]\\.?\\s*m)';
     const ex = line.match(new RegExp('between\\s*' + T + '\\.?\\s*(?:and|to|-|–)\\s*' + T, 'i'))?.slice(1) || line.match(new RegExp('(?:expected\\s*by|deliver(?:ed)?\\s*by|^by)\\s*' + T, 'i'));
-    if (ex) { if (pending) { push(pending); pending = null; } deadline = normTime(ex[1]); cardY = it.y; continue; }
+    if (ex) { if (pending) { push(pending); pending = null; } deadline = normTime(ex[1]); cardY = it.y; card++; continue; }
     const pk = line.match(/deliver\s+(\d+)\s+packages?/i);
     if (pk) { if (pending) { push(pending); pending = null; } if (last) last.pk = +pk[1]; continue; }
     if (/^(next stop|current stop|itinerary|after you|#|[^a-z0-9]*$)/i.test(line)) continue;
     if (line.includes('|')) {
       const parts = line.split('|').map(p => p.trim());
       const [address, city = ''] = parts[0].split(/,(.+)/).map(p => (p || '').trim());
-      const st = { address, city, deadline: '', pk: 1, num: lineNum ?? nextNum, cy: it.y };
+      const st = { address, city, deadline: '', pk: 1, num: lineNum ?? nextNum, cy: it.y, card };
       for (const p of parts.slice(1)) { if (/\d[:.]\d{2}/.test(p)) st.deadline = normTime(p); else { const n = p.match(/(\d+)\s*(?:pkg|pk|pack|p\b)/i); if (n) st.pk = +n[1]; } }
       if (/^\d/.test(address)) push(st);
       nextNum = null; cardY = null;
       continue;
     }
-    if (/^\d+[a-z]?\s+[a-z]/i.test(line) && !/(stop|expected|deliver|package|itinerary)/i.test(line)) {
+    // an address: house number, then a word ("23S 23RD ST" too: the reader sometimes glues "23 S" together)
+    if (/^\d+[a-z]?\s+[a-z0-9]/i.test(line) && /[a-z]{2,}/i.test(line) && !/(stop|expected|deliver|package|itinerary)/i.test(line)) {
       if (pending) push(pending);
-      const base = { deadline, pk: 1, num: lineNum ?? nextNum, cy: cardY ?? it.y };
+      line = line.replace(/^(\d+)([nsew])\s+(?=\d)/i, '$1 $2 ');
+      const base = { deadline, pk: 1, num: lineNum ?? nextNum, cy: cardY ?? it.y, card };
       if (line.includes(',')) { const [a, c] = line.split(/,(.+)/); pending = null; push({ ...base, address: a, city: c }); }
       else pending = { ...base, address: line, city: '' };
       nextNum = null; cardY = null;
@@ -281,7 +283,7 @@ function parseStops(input) {
 // (or just above it on the "Next Stop" card). The reader sometimes gets it wrong ("(1)" for 11, "(149)" for 14),
 // but the cards on one screenshot are always consecutive stops, so the numbers that agree decide.
 function numberShot(lines, W, text) {
-  if (!lines?.length) return { stops: parseStops(text || '').map(x => ({ ...x, num: null })), votes: new Map() };
+  if (!lines?.length) return { stops: parseStops(text || '').map(x => ({ ...x, num: null })), votes: new Map(), cards: 0 };
   const nums = [], items = [];
   // where the address column starts on this screenshot (the "Deliver 1 package" and "#" lines line up with it);
   // the pin numbers sit to the left of it, house numbers inside it
@@ -294,12 +296,14 @@ function numberShot(lines, W, text) {
     items.push({ t, y: l.y });
   }
   const stops = parseStops(items).map(x => ({ ...x, num: null }));
+  // cards = "Expected by" lines on this screenshot; a card without a stop is one whose address couldn't be read
+  const cards = items.filter(it => /expected\s*by|deliver(?:ed)?\s*by|between\s*\d/i.test(it.t)).length;
   const votes = new Map(); // "the first card on this screenshot is stop N", one vote per pin read
-  stops.forEach((x, j) => {
+  stops.forEach(x => {
     const n = nums.filter(q => q.y >= x.cy - 160 && q.y <= x.cy + 40).sort((a, b) => Math.abs(a.y - x.cy) - Math.abs(b.y - x.cy))[0];
-    if (n) votes.set(n.v - j, (votes.get(n.v - j) || 0) + 1);
+    if (n) votes.set(n.v - x.card, (votes.get(n.v - x.card) || 0) + 1);
   });
-  return { stops, votes };
+  return { stops, votes, cards, textX };
 }
 const sameStop = (a, b) => a.address.toLowerCase() === b.address.toLowerCase() && (!a.city || !b.city || a.city.toLowerCase() === b.city.toLowerCase());
 // Number every screenshot. Cards on one screenshot are consecutive stops, so the pin numbers that agree win
@@ -312,11 +316,50 @@ function numberAll(shots) {
     const v = new Map(sh.votes);
     shots.forEach((o, b) => {
       if (a === b || o.first == null || o.agree < 2) return;
-      o.stops.forEach((os, oj) => { const j = sh.stops.findIndex(x => sameStop(x, os)); if (j >= 0) { const f = o.first + oj - j; v.set(f, (v.get(f) || 0) + 2); } });
+      o.stops.forEach(os => { const x = sh.stops.find(y => sameStop(y, os)); if (x) { const f = o.first + os.card - x.card; v.set(f, (v.get(f) || 0) + 2); } });
     });
     const b2 = pick(v); if (b2 && b2[1] > sh.agree) { sh.first = b2[0]; sh.agree = b2[1]; }
   });
-  return shots.map(sh => sh.stops.map((x, j) => sh.first != null ? { ...x, num: sh.first + j, votes: sh.agree } : x));
+  return shots.map(sh => sh.stops.map(x => sh.first != null ? { ...x, num: sh.first + x.card, votes: sh.agree } : x));
+}
+// Flex stops whose card was on a screenshot but whose address couldn't be read
+function unreadCards(shots, found) {
+  const out = [];
+  for (const sh of shots) if (sh.first != null) for (let c = 0; c < sh.cards; c++) { const n = sh.first + c; if (!found.some(x => x.num === n)) out.push(n); }
+  return [...new Set(out)].sort((a, b) => a - b);
+}
+// Second look, when the reader skipped a screenshot's pin numbers (it does on cropped screenshots):
+// find each card's coloured pin (blue, or green for the next stop) and read only its digits.
+async function readPins(w, c, sh) {
+  const W = c.width, H = c.height, o = c.orig; if (!o) return;
+  const px = Math.round(sh.textX * 0.55), half = Math.round(W * 0.03);
+  const isPin = (i) => { const r = o[i], m = Math.max(o[i + 1], o[i + 2]); return m > 70 && m - r > 35; };
+  const rowPin = y => { let n = 0, t = 0; for (let x = px - half; x <= px + half; x += 2) { t++; if (isPin((y * W + x) * 4)) n++; } return n / t > 0.25; };
+  await w.setParameters({ tessedit_char_whitelist: '0123456789', tessedit_pageseg_mode: '7' });
+  try {
+    for (const x of sh.stops.slice(0, 3)) {
+      const runs = []; let st = -1, lo = Math.max(0, x.cy - 140), hi = Math.min(H - 1, x.cy + 140);
+      for (let y = lo; y <= hi; y++) { if (rowPin(y)) { if (st < 0) st = y; } else if (st >= 0) { runs.push([st, y - 1]); st = -1; } }
+      if (st >= 0) runs.push([st, hi]);
+      const pin = runs.filter(([a, b]) => b - a > W * 0.035 && b - a < W * 0.12)
+        .sort((p, q) => Math.abs((p[0] + p[1]) / 2 - x.cy - 35) - Math.abs((q[0] + q[1]) / 2 - x.cy - 35))[0];
+      if (!pin) continue;
+      const h = pin[1] - pin[0], y0 = Math.round(pin[0] + h * 0.12), y1 = Math.round(pin[0] + h * 0.72);
+      const x0 = px - Math.round(W * 0.023), cw = Math.round(W * 0.046), ch = y1 - y0, k = 3;
+      const t = document.createElement('canvas'); t.width = cw; t.height = ch;
+      const tg = t.getContext('2d'), img = tg.createImageData(cw, ch);
+      for (let yy = 0; yy < ch; yy++) for (let xx = 0; xx < cw; xx++) {
+        const i = ((y0 + yy) * W + x0 + xx) * 4, j = (yy * cw + xx) * 4;
+        img.data[j] = img.data[j + 1] = img.data[j + 2] = (.3 * o[i] + .59 * o[i + 1] + .11 * o[i + 2]) > 185 ? 0 : 255; img.data[j + 3] = 255;
+      }
+      tg.putImageData(img, 0, 0);
+      const d = document.createElement('canvas'); d.width = cw * k + 40; d.height = ch * k + 40;
+      const g = d.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, d.width, d.height); g.imageSmoothingEnabled = false; g.drawImage(t, 20, 20, cw * k, ch * k);
+      const n = +((await w.recognize(d)).data.text.match(/\d{1,3}/) || [])[0];
+      (sh.pinReads ||= []).push(n || null);
+      if (n >= 1 && n < 200) sh.votes.set(n - x.card, (sh.votes.get(n - x.card) || 0) + 1);
+    }
+  } finally { await w.setParameters({ tessedit_char_whitelist: '', tessedit_pageseg_mode: '6' }); }
 }
 // the same stop read twice (overlapping screenshots, a card cut off at the bottom): keep one, the most complete
 function mergeStops(list) {
@@ -355,6 +398,7 @@ function prep(file) { // invert dark screenshots to black-on-white for OCR
       const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
       const x = c.getContext('2d'); x.drawImage(img, 0, 0);
       const d = x.getImageData(0, 0, c.width, c.height), p = d.data;
+      c.orig = new Uint8ClampedArray(p); // original colours, for finding the coloured stop pins
       let sum = 0; for (let i = 0; i < p.length; i += 40) sum += p[i] + p[i+1] + p[i+2];
       const dark = sum / (p.length / 40) / 3 < 110;
       for (let i = 0; i < p.length; i += 4) { let g = .3*p[i] + .59*p[i+1] + .11*p[i+2]; if (dark) g = 255 - g; g = g < 150 ? 0 : 255; p[i] = p[i+1] = p[i+2] = g; }
@@ -378,18 +422,22 @@ $('#shots').addEventListener('change', async e => {
     for (let i = 0; i < files.length; i++) {
       msg.textContent = `Reading screenshot ${i + 1} of ${files.length}…`;
       const c = await prep(files[i]), { data } = await w.recognize(c);
-      shots.push(numberShot((data.lines || []).map(l => ({ t: l.text, x: l.bbox.x0, y: l.bbox.y0 })), c.width, data.text));
+      const sh = numberShot((data.lines || []).map(l => ({ t: l.text, x: l.bbox.x0, y: l.bbox.y0 })), c.width, data.text);
+      if (sh.stops.length && (Math.max(0, ...sh.votes.values()) < 2 || window.__forcePins)) await readPins(w, c, sh); // pins skipped or unsure: look again
+      c.orig = null; shots.push(sh);
+      if (window.__shots) window.__shots.push({ pinReads: sh.pinReads, votes: [...sh.votes] });
     }
     await w.terminate();
     const old = !!(S.stopsDay && S.stopsDay !== today() && $('#stops').value.trim());
-    const found = mergeStops(numberAll(shots).flat()), have = old ? [] : parseStops($('#stops').value);
+    const found = mergeStops(numberAll(shots).flat()), have = old ? [] : parseStops($('#stops').value), unread = unreadCards(shots, found);
     const merged = mergeStops(have.concat(found)), noNum = merged.filter(x => x.num == null);
     // stops whose Flex number couldn't be read go last, where you can see them, not at a random place
     const all = noNum.length && noNum.length < merged.length ? flexSort(merged.filter(x => x.num != null)).concat(noNum) : flexSort(merged);
     $('#stops').value = all.map(fmtLine).join('\n');
-    const { gaps, lo, hi } = missingNums(all), added = all.length - have.length;
+    const { lo, hi } = missingNums(all), added = all.length - have.length;
+    const gaps = missingNums(all.concat(unread.map(n => ({ num: n })))).gaps; // gaps not explained by an unreadable card
     msg.textContent = !found.length ? 'No stops found. Use screenshots of the Itinerary List screen.'
-      : `${old ? 'Replaced the earlier stops. ' : ''}Added ${added} stop${added === 1 ? '' : 's'}${lo != null ? ` (Flex stops ${lo}–${hi})` : ''}. ${gaps.length ? `Missing Flex stop${gaps.join().match(/[–,]/) ? 's' : ''} ${gaps.join(', ')}: add a screenshot of ${gaps.join().match(/[–,]/) ? 'them' : 'it'}. ` : ''}${noNum.length && noNum.length < all.length ? `${noNum.length} stop${noNum.length > 1 ? 's have' : ' has'} no Flex number (at the end of the list): put ${noNum.length > 1 ? 'them' : 'it'} in place or add the number in front, like "14. ". ` : ''}Check them against the Flex app.`;
+      : `${old ? 'Replaced the earlier stops. ' : ''}Added ${added} stop${added === 1 ? '' : 's'}${lo != null ? ` (Flex stops ${lo}–${hi})` : ''}. ${gaps.length ? `Missing Flex stop${gaps.join().match(/[–,]/) ? 's' : ''} ${gaps.join(', ')}: add a screenshot of ${gaps.join().match(/[–,]/) ? 'them' : 'it'}. ` : ''}${unread.length ? `Couldn't read the address of Flex stop${unread.length > 1 ? 's' : ''} ${unread.join(', ')}: type ${unread.length > 1 ? 'them' : 'it'} in, like "${unread[0]}. 23 Main St, Town". ` : ''}${noNum.length && noNum.length < all.length ? `${noNum.length} stop${noNum.length > 1 ? 's have' : ' has'} no Flex number (at the end of the list): put ${noNum.length > 1 ? 'them' : 'it'} in place or add the number in front, like "14. ". ` : ''}Check them against the Flex app.`;
     onStopsInput();
   } catch (err) { msg.textContent = 'Could not read the screenshots. Type or paste the stops instead.'; }
   e.target.value = '';
