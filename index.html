@@ -58,7 +58,13 @@ textarea{min-height:200px;resize:vertical;font-size:15px;line-height:1.45}
 .sum b{display:block;font-size:26px;font-weight:800;letter-spacing:-.02em;line-height:1.15;white-space:nowrap}
 .sum span{font-size:13px;color:var(--dim)}
 .sum .save b{color:var(--go)}
-#omap{height:min(52vh,420px);border-radius:12px;margin-bottom:14px;background:#0e1626}
+.maps{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;margin-bottom:14px}
+@media(min-width:700px){.maps{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
+.mapbox{margin:0}
+.mapbox figcaption{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:2px 10px;margin-bottom:6px;font-size:13px;color:var(--dim)}
+.mapbox figcaption b{color:var(--ink);font-size:15px;font-weight:800;display:inline-flex;align-items:center;gap:6px}
+.sw{display:inline-block;width:16px;height:4px;border-radius:2px}
+#omap,#fmap{height:min(42vh,380px);border-radius:12px;background:#0e1626}
 ol.stops{list-style:none;margin:0;padding:0}
 ol.stops li{display:grid;grid-template-columns:40px minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
 .num{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-weight:800;background:var(--ink);color:var(--bg);font-size:15px}
@@ -101,6 +107,7 @@ ol.stops li{display:grid;grid-template-columns:40px minmax(0,1fr) auto;gap:10px;
 .pin.s{background:var(--go);color:var(--goInk)}
 .pin.e{background:var(--blue);color:#0b1220}
 .pin.approx{border-color:var(--amber);border-style:dashed}
+.pin.fx{background:#fde68a;color:#3b2a07;border-color:#3b2a07}
 .me{width:20px;height:20px;border-radius:50%;background:var(--blue);border:3px solid #fff;box-shadow:0 0 0 6px #60a5fa44}
 .leaflet-container{font-family:Overpass,sans-serif}
 .leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.9) contrast(.9) saturate(.6)}
@@ -158,7 +165,10 @@ Or tap Read screenshots and pick your Flex itinerary screenshots. Overlapping sc
   <section class="card" id="result" hidden>
     <h2>Fastest order <small id="tries"></small></h2>
     <div class="sum" id="sum"></div>
-    <div id="omap"></div>
+    <div class="maps">
+      <figure class="mapbox"><figcaption><b><i class="sw" style="background:#34d399"></i>Fastest order</b><span id="capFast"></span></figcaption><div id="omap"></div></figure>
+      <figure class="mapbox"><figcaption><b><i class="sw" style="background:#f59e0b"></i>Flex order</b><span id="capFlex"></span></figcaption><div id="fmap"></div></figure>
+    </div>
     <ol class="stops" id="list"></ol>
     <button class="btn primary" id="startDrive">Start driving</button>
     <p class="note">Check the green S (start) and blue E (end) pins are in the right place; you can drag them. Orange dashed pins were only found at street level: tap "Fix pin", drag it to the right house, then find the fastest order again.</p>
@@ -487,7 +497,9 @@ async function optimise(startPt, endPt, stops, idxs, keepFirst) {
   const seq = [0, ...res.order, ...(endPt ? [n + 1] : [])];
   const legs = [], legDist = [];
   for (let i = 0; i < seq.length - 1; i++) { legs.push(D[seq[i]][seq[i+1]]); legDist.push(t.distances ? t.distances[seq[i]][seq[i+1]] : 0); }
-  return { order, legs, legDist, tries: res.tries, travel: res.travel, initialTravel: res.initialTravel };
+  const fseq = [0, ...init, ...(endPt ? [n + 1] : [])], flex = { order: idxs.slice(), legs: [], legDist: [] };
+  for (let i = 0; i < fseq.length - 1; i++) { flex.legs.push(D[fseq[i]][fseq[i+1]]); flex.legDist.push(t.distances ? t.distances[fseq[i]][fseq[i+1]] : 0); }
+  return { order, legs, legDist, tries: res.tries, travel: res.travel, initialTravel: res.initialTravel, flex };
 }
 
 // ---------- plan screen ----------
@@ -541,19 +553,28 @@ function etas(P) {
   const end = P.endPt ? t + P.legs[P.legs.length - 1] / 60 : t;
   return { out, end };
 }
-let omap, olayer;
+let omap, olayer, fmap, flayer, syncing = false;
+function flexStats(P) {
+  const F = P.flex; if (!F || !F.legs?.length) return null;
+  const [h, m] = (P.leave || '0:0').split(':').map(Number);
+  const drive = F.legs.reduce((a, b) => a + b, 0) / 60, miles = F.legDist.reduce((a, b) => a + b, 0) / 1609.34;
+  return { drive, miles, end: h * 60 + m + drive + P.svc * F.order.length };
+}
 function renderPlan() {
   const P = S.plan; if (!P) return;
   $('#result').hidden = false;
   const E = etas(P), drive = P.travel / 60, svcMin = P.svc * P.order.length;
   const [lh, lm] = (P.leave || '0:0').split(':').map(Number);
-  const saved = (P.initialTravel - P.travel) / 60, miles = P.legDist.reduce((a, b) => a + b, 0) / 1609.34;
+  const miles = P.legDist.reduce((a, b) => a + b, 0) / 1609.34, fx = flexStats(P);
+  const saved = fx ? fx.drive - drive : (P.initialTravel - P.travel) / 60, savedMi = fx ? fx.miles - miles : 0;
+  $('#capFast').textContent = `${Math.round(drive)} min driving · ${miles.toFixed(1)} mi · done ${clock(E.end)}`;
+  $('#capFlex').textContent = fx ? `${Math.round(fx.drive)} min driving · ${fx.miles.toFixed(1)} mi · done ${clock(fx.end)}` : 'Tap Find the fastest order to compare';
   $('#tries').textContent = `best of ${P.tries} tries`;
   $('#sum').innerHTML = `
     <div><b>${clock(E.end)}</b><span>${P.endPt ? 'Arrive at end' : 'Last stop done'}</span></div>
     <div><b>${Math.round(drive + svcMin)} min</b><span>${Math.round(drive)} driving + ${Math.round(svcMin)} at stops</span></div>
     <div><b>${miles.toFixed(1)} mi</b><span>Total distance</span></div>
-    <div class="save"><b>${saved >= 0.5 ? Math.round(saved) + ' min' : 'Same'}</b><span>${saved >= 0.5 ? 'Saved vs Flex order' : 'Flex order was already good'}</span></div>`;
+    <div class="save"><b>${saved >= 0.5 ? Math.round(saved) + ' min' : 'Same'}</b><span>${saved >= 0.5 ? `Saved vs Flex order${savedMi >= 0.1 ? ` · ${savedMi.toFixed(1)} mi less` : ''}` : 'Flex order was already good'}</span></div>`;
   const li = [`<li><div class="num start">S</div><div><div class="addr">${esc(P.startPt.label)}</div><div class="meta">Start</div></div><div class="eta">${clock(lh * 60 + lm)}</div></li>`];
   P.order.forEach((si, k) => {
     const s = P.stops[si], eta = E.out[k];
@@ -590,9 +611,27 @@ async function drawOverview() {
     m.on('dragend', () => { const ll = m.getLatLng(); s.lat = ll.lat; s.lng = ll.lng; s.moved = true; s.approx = false; s.suspect = false; cachePut(gkey(s.address, s.city), { lat: ll.lat, lng: ll.lng, approx: false }); save(); setStatus('Pin moved and remembered. Tap Find the fastest order to re-optimise.'); });
     omarkers.push(m);
   });
-  omap.fitBounds(L.latLngBounds(pts.map(p => [p.lat, p.lng])), { padding: [24, 24] });
-  setTimeout(() => omap.invalidateSize(), 50);
-  try { const r = await route(pts, false); L.polyline(r.geometry.coordinates.map(c => [c[1], c[0]]), { color: '#34d399', weight: 5, opacity: .9 }).addTo(olayer); } catch (e) {}
+  // second map: the same stops in Flex's order, so the two routes can be compared
+  if (!fmap) {
+    fmap = L.map('fmap', { zoomControl: false }); tiles().addTo(fmap);
+    const link = (a, b) => a.on('move', () => { if (syncing) return; syncing = true; b.setView(a.getCenter(), a.getZoom(), { animate: false }); syncing = false; });
+    link(omap, fmap); link(fmap, omap); // move or zoom one map, the other follows
+  }
+  if (flayer) flayer.remove(); flayer = L.layerGroup().addTo(fmap);
+  const forder = P.flex?.order || P.stops.map((_, i) => i);
+  const fpts = [P.startPt, ...forder.map(i => P.stops[i]), ...(P.endPt ? [P.endPt] : [])];
+  L.marker([P.startPt.lat, P.startPt.lng], { icon: pinIcon('S', 's'), interactive: false }).addTo(flayer);
+  if (P.endPt) L.marker([P.endPt.lat, P.endPt.lng], { icon: pinIcon('E', 'e'), interactive: false }).addTo(flayer);
+  forder.forEach((si, k) => { const s = P.stops[si]; L.marker([s.lat, s.lng], { icon: pinIcon(k + 1, 'fx'), interactive: false }).addTo(flayer); });
+  const bounds = L.latLngBounds(pts.map(p => [p.lat, p.lng]));
+  syncing = true; omap.fitBounds(bounds, { padding: [24, 24] }); fmap.fitBounds(bounds, { padding: [24, 24] }); syncing = false;
+  setTimeout(() => { syncing = true; omap.invalidateSize(); fmap.invalidateSize(); syncing = false; }, 50);
+  const lineOf = r => r.geometry.coordinates.map(c => [c[1], c[0]]);
+  try { const r = await route(pts, false); L.polyline(lineOf(r), { color: '#34d399', weight: 5, opacity: .9 }).addTo(olayer); } catch (e) {}
+  try {
+    const r = await route(fpts, false); L.polyline(lineOf(r), { color: '#f59e0b', weight: 5, opacity: .9 }).addTo(flayer);
+    if (!P.flex) $('#capFlex').textContent = `${Math.round(r.duration / 60)} min driving · ${(r.distance / 1609.34).toFixed(1)} mi`;
+  } catch (e) {}
 }
 const tiles = () => L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap' });
 
